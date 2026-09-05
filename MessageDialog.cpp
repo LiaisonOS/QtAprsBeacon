@@ -1,0 +1,227 @@
+//
+// Author  : Sylvain Deguire (VA2OPS)
+// Date    : August 2026
+// Purpose : MessageDialog — implementation. Touch-sized (7" screen,
+//           gloved fingers). Live ACK status via MessageTracker.
+//
+
+#include "MessageDialog.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QFormLayout>
+#include <QDateTime>
+#include <QRegularExpression>
+
+MessageDialog::MessageDialog(BeaconConfig *cfg, KissTx *tx,
+                             MessageTracker *tracker, QWidget *parent)
+    : QDialog(parent)
+    , m_cfg(cfg)
+    , m_tx(tx)
+    , m_tracker(tracker)
+{
+    setWindowTitle(tr("Send APRS Message"));
+    setModal(true);
+    // Big enough for a 7" 800x480 field screen — fills most of it.
+    setMinimumSize(760, 520);
+
+    setStyleSheet(
+        "QDialog { background: #1a1a1a; color: #e0e0e0; }"
+        "QLabel  { color: #e0e0e0; font-size: 14pt; }"
+        "QLineEdit { background: #1e1e1e; color: #e0e0e0; border: 1px solid #333;"
+        "            border-radius: 6px; padding: 10px 12px; font-size: 15pt;"
+        "            min-height: 30px; }"
+        "QListWidget { background: #0d0d0d; color: #e0e0e0; border: 1px solid #333;"
+        "              border-radius: 6px; font-size: 12pt; }"
+        "QListWidget::item { padding: 4px 8px; }"
+    );
+
+    m_toEdit = new QLineEdit(m_cfg->lastMsgTo());
+    m_toEdit->setPlaceholderText("VE2ABC-1");
+
+    m_textEdit = new QLineEdit();
+    m_textEdit->setPlaceholderText(tr("your message (67 chars max)"));
+    m_textEdit->setMaxLength(67);
+
+    m_msgIdEdit = new QLineEdit();
+    m_msgIdEdit->setMaxLength(5);
+
+    m_countLbl = new QLabel(tr("0/67"));
+    m_countLbl->setStyleSheet("color: #888; font-size: 11pt;");
+    m_countLbl->setAlignment(Qt::AlignRight);
+
+    m_statusLbl = new QLabel("");
+    m_statusLbl->setStyleSheet("color: #888; font-size: 13pt;");
+    m_statusLbl->setWordWrap(true);
+    m_statusLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_statusLbl->setMinimumWidth(0);
+
+    // Bigger label font for touch — inline QLabel in the form
+    auto *fromLbl = new QLabel(m_cfg->ssid());
+    fromLbl->setStyleSheet("color: #ffa500; font-size: 15pt; font-weight: bold;");
+
+    auto *form = new QFormLayout();
+    form->setSpacing(12);
+    form->setLabelAlignment(Qt::AlignRight);
+    form->addRow(tr("From:"),   fromLbl);
+    form->addRow(tr("To:"),     m_toEdit);
+    form->addRow(tr("Text:"),   m_textEdit);
+    form->addRow(tr("Msg #:"),  m_msgIdEdit);
+    form->addRow(QString(),     m_countLbl);
+
+    // ── Big touch buttons ─────────────────────────────────────────────────
+    m_sendBtn      = new QPushButton(tr("✉  SEND"));
+    auto *closeBtn = new QPushButton(tr("Close"));
+    const QString sendStyle =
+        "QPushButton { background: #ffa500; color: #000; font-weight: bold;"
+        "              border: none; border-radius: 6px; padding: 16px 32px;"
+        "              font-size: 16pt; min-height: 40px; }"
+        "QPushButton:hover { background: #ffb733; }"
+        "QPushButton:disabled { background: #444; color: #777; }";
+    const QString closeStyle =
+        "QPushButton { background: #333; color: white; border: none;"
+        "              border-radius: 6px; padding: 16px 32px;"
+        "              font-size: 16pt; min-height: 40px; }"
+        "QPushButton:hover { background: #444; }";
+    m_sendBtn->setStyleSheet(sendStyle);
+    closeBtn->setStyleSheet(closeStyle);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addWidget(closeBtn);
+    btnRow->addStretch();
+    btnRow->addWidget(m_sendBtn);
+
+    // ── History with ACK status ───────────────────────────────────────────
+    m_history = new QListWidget();
+    m_history->setMinimumHeight(140);
+    m_history->setSelectionMode(QAbstractItemView::NoSelection);
+
+    auto *historyLbl = new QLabel(tr("Recent sent (✓ = ACKed):"));
+    historyLbl->setStyleSheet("color: #ffa500; font-size: 12pt; font-weight: bold;");
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(14);
+    layout->addLayout(form);
+    layout->addWidget(m_statusLbl);
+    layout->addLayout(btnRow);
+    layout->addSpacing(6);
+    layout->addWidget(historyLbl);
+    layout->addWidget(m_history);
+
+    // ── Wiring ────────────────────────────────────────────────────────────
+    connect(m_textEdit, &QLineEdit::textChanged,
+            this, &MessageDialog::onTextChanged);
+    connect(m_sendBtn,  &QPushButton::clicked,
+            this, &MessageDialog::onSendClicked);
+    connect(closeBtn,   &QPushButton::clicked, this, &QDialog::reject);
+
+    // Live-update on any tracker change (record OR ack)
+    connect(m_tracker, &MessageTracker::listChanged,
+            this, &MessageDialog::onTrackerChanged);
+    connect(m_tracker, &MessageTracker::ackReceived,
+            this, &MessageDialog::onAckReceived);
+
+    // Initial pre-fill from persistent msg counter (starts at 1)
+    m_msgIdEdit->setText(QString::number(m_cfg->currentMsgId()));
+
+    onTextChanged(m_textEdit->text());
+    refreshHistory();
+}
+
+void MessageDialog::onTextChanged(const QString &t)
+{
+    m_countLbl->setText(QString("%1/67").arg(t.size()));
+    m_countLbl->setStyleSheet(t.size() > 60
+        ? "color: #ffa500; font-size: 11pt;" : "color: #888; font-size: 11pt;");
+}
+
+void MessageDialog::onSendClicked()
+{
+    QString to = m_toEdit->text().trimmed().toUpper();
+    QString tx = m_textEdit->text();
+    QString id = m_msgIdEdit->text().trimmed();
+
+    if (to.isEmpty()) {
+        m_statusLbl->setText(tr("Enter a recipient callsign."));
+        m_statusLbl->setStyleSheet("color: #ff6060; font-size: 13pt;");
+        m_toEdit->setFocus();
+        return;
+    }
+    if (tx.isEmpty()) {
+        m_statusLbl->setText(tr("Enter some message text."));
+        m_statusLbl->setStyleSheet("color: #ff6060; font-size: 13pt;");
+        m_textEdit->setFocus();
+        return;
+    }
+    static const QRegularExpression rx("^[A-Z0-9]{2,7}(-\\d{1,2})?$");
+    if (!rx.match(to).hasMatch() && to.size() > 9) {
+        m_statusLbl->setText(tr("Callsign looks odd — sending anyway…"));
+        m_statusLbl->setStyleSheet("color: #ffa500; font-size: 13pt;");
+    }
+
+    if (!m_tx->sendMessage(m_cfg->ssid(), to,
+                           m_cfg->digiPath(), tx, id)) {
+        m_statusLbl->setText(tr("Send failed: %1").arg(m_tx->status()));
+        m_statusLbl->setStyleSheet("color: #ff6060; font-size: 13pt;");
+        return;
+    }
+    // Register with tracker so incoming ACKs can be matched.
+    m_tracker->recordSent(m_cfg->ssid(), to, id, tx);
+    m_lastSentTo = to;
+    m_lastSentId = id;
+
+    m_statusLbl->setText(id.isEmpty()
+        ? tr("Sent to %1 (no ACK expected — msg # blank)").arg(to)
+        : tr("Sent to %1 (msg #%2) — waiting for ACK…").arg(to).arg(id));
+    m_statusLbl->setStyleSheet("color: #40cc60; font-size: 13pt;");
+
+    // Update persistent state
+    m_cfg->setLastMsgTo(to);
+    m_cfg->bumpMsgId();
+    m_textEdit->clear();
+    onTextChanged("");
+    m_msgIdEdit->setText(QString::number(m_cfg->currentMsgId()));
+    m_textEdit->setFocus();
+    refreshHistory();
+}
+
+void MessageDialog::onTrackerChanged()
+{
+    refreshHistory();
+}
+
+void MessageDialog::onAckReceived(const QString &to, const QString &id)
+{
+    if (to == m_lastSentTo && id == m_lastSentId) {
+        m_statusLbl->setText(tr("✓ ACKed by %1 (msg #%2)")
+                                .arg(to).arg(id));
+        m_statusLbl->setStyleSheet("color: #40cc60; font-size: 13pt; font-weight: bold;");
+    }
+    refreshHistory();
+}
+
+void MessageDialog::refreshHistory()
+{
+    m_history->clear();
+    for (const SentMessage &m : m_tracker->recent(10)) {
+        QString mark = m.acked ? "✓" : "…";
+        QString when = m.sentAt.toString("HH:mm:ss");
+        QString ackNote;
+        if (m.acked) {
+            ackNote = QString("  ✓ %1").arg(m.ackedAt.toString("HH:mm:ss"));
+        }
+        QString line = QString("%1 %2  → %3  #%4  \"%5\"%6")
+            .arg(mark)
+            .arg(when)
+            .arg(m.to)
+            .arg(m.id.isEmpty() ? "-" : m.id)
+            .arg(m.text.left(30))
+            .arg(ackNote);
+        auto *item = new QListWidgetItem(line);
+        if (m.acked)
+            item->setForeground(QColor("#40cc60"));
+        else
+            item->setForeground(QColor("#e0e0e0"));
+        m_history->addItem(item);
+    }
+}

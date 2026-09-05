@@ -1,0 +1,159 @@
+//
+// Author  : Sylvain Deguire (VA2OPS)
+// Date    : August 2026
+// Purpose : BeaconEngine — implementation.
+//
+
+#include "BeaconEngine.h"
+#include <QDateTime>
+#include <cmath>
+
+BeaconEngine::BeaconEngine(BeaconConfig *cfg, GpsClient *gps, KissTx *tx,
+                           QObject *parent)
+    : QObject(parent)
+    , m_cfg(cfg)
+    , m_gps(gps)
+    , m_tx(tx)
+{
+    connect(m_gps, &GpsClient::positionUpdate,
+            this, &BeaconEngine::onPosition);
+}
+
+void BeaconEngine::start()
+{
+    if (m_running) return;
+    m_running = true;
+    emit runningChanged(true);
+
+    // Fire an INITIAL beacon if we have a position — either a live GPS
+    // fix (Auto mode) or an operator-set fixed point (Manual mode). This
+    // establishes the reference point for distance-triggered logic and
+    // announces our position to the net immediately.
+    if (m_cfg->positionMode() == BeaconConfig::PosMode::Manual) {
+        if (m_cfg->haveManualPos()) {
+            setManualPosition(m_cfg->manualLat(), m_cfg->manualLon());
+        }
+    } else if (m_gps->hasFix()) {
+        if (m_tx->sendPositionBeacon(m_gps->lat(), m_gps->lon(),
+                                     m_cfg->ssid(), m_cfg->digiPath(),
+                                     m_cfg->symbolTable(), m_cfg->symbolCode(),
+                                     m_cfg->comment())) {
+            m_lastLat = m_gps->lat();
+            m_lastLon = m_gps->lon();
+            m_haveLast = true;
+            m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+            ++m_beaconCount;
+            emit beaconFired();
+        }
+    }
+}
+
+void BeaconEngine::stop()
+{
+    if (!m_running) return;
+    m_running = false;
+    emit runningChanged(false);
+    // No final "leaving the air" beacon — APRS convention doesn't require it.
+    // Deliberately keep m_lastLat/m_lastLon so the "since" display remains
+    // meaningful if the operator restarts.
+}
+
+double BeaconEngine::distanceSinceLastM() const
+{
+    if (!m_haveLast || !m_gps->hasFix()) return 0.0;
+    return haversineM(m_lastLat, m_lastLon, m_gps->lat(), m_gps->lon());
+}
+
+void BeaconEngine::onPosition(double lat, double lon, bool hasFix)
+{
+    // Ignore gpsd updates when operator is in Manual mode — manual
+    // position wins entirely, no rain of stale GPS coords in the
+    // background triggering surprise beacons.
+    if (m_cfg->positionMode() == BeaconConfig::PosMode::Manual) return;
+
+    // Even when stopped, we emit distanceChanged so the UI can show
+    // "you would beacon now if running" style feedback.
+    emit distanceChanged();
+    if (!m_running) return;
+    if (!hasFix)   return;   // lost fix — no beacon (Q4 answer)
+
+    if (!m_haveLast) {
+        // Running but never beaconed (e.g. GPS came up after start).
+        // Fire the initial beacon now.
+        if (m_tx->sendPositionBeacon(lat, lon,
+                                     m_cfg->ssid(), m_cfg->digiPath(),
+                                     m_cfg->symbolTable(), m_cfg->symbolCode(),
+                                     m_cfg->comment())) {
+            m_lastLat = lat; m_lastLon = lon;
+            m_haveLast = true;
+            m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+            ++m_beaconCount;
+            emit beaconFired();
+        }
+        return;
+    }
+
+    double d = haversineM(m_lastLat, m_lastLon, lat, lon);
+    if (d < m_cfg->minDistanceM()) return;
+
+    // Distance threshold crossed → fire
+    if (m_tx->sendPositionBeacon(lat, lon,
+                                 m_cfg->ssid(), m_cfg->digiPath(),
+                                 m_cfg->symbolTable(), m_cfg->symbolCode(),
+                                 m_cfg->comment())) {
+        m_lastLat = lat; m_lastLon = lon;
+        m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+        ++m_beaconCount;
+        emit beaconFired();
+    }
+}
+
+void BeaconEngine::setManualPosition(double lat, double lon)
+{
+    // Manual position — treat as a fresh fix regardless of GpsClient
+    // state. If running: fire a beacon (initial or when distance from
+    // last-beaconed >= threshold). If stopped: just store the position
+    // so the UI can preview "distance since last beacon = X m".
+    emit distanceChanged();
+    if (!m_running) return;
+
+    if (!m_haveLast) {
+        if (m_tx->sendPositionBeacon(lat, lon,
+                                     m_cfg->ssid(), m_cfg->digiPath(),
+                                     m_cfg->symbolTable(), m_cfg->symbolCode(),
+                                     m_cfg->comment())) {
+            m_lastLat = lat; m_lastLon = lon;
+            m_haveLast = true;
+            m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+            ++m_beaconCount;
+            emit beaconFired();
+        }
+        return;
+    }
+    double d = haversineM(m_lastLat, m_lastLon, lat, lon);
+    if (d < m_cfg->minDistanceM()) return;
+    if (m_tx->sendPositionBeacon(lat, lon,
+                                 m_cfg->ssid(), m_cfg->digiPath(),
+                                 m_cfg->symbolTable(), m_cfg->symbolCode(),
+                                 m_cfg->comment())) {
+        m_lastLat = lat; m_lastLon = lon;
+        m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+        ++m_beaconCount;
+        emit beaconFired();
+    }
+}
+
+double BeaconEngine::haversineM(double lat1, double lon1,
+                                double lat2, double lon2)
+{
+    // Haversine — earth radius 6371 km, output in metres.
+    const double R = 6371000.0;
+    const double deg2rad = M_PI / 180.0;
+    double dLat = (lat2 - lat1) * deg2rad;
+    double dLon = (lon2 - lon1) * deg2rad;
+    double a = std::sin(dLat / 2) * std::sin(dLat / 2)
+             + std::cos(lat1 * deg2rad) * std::cos(lat2 * deg2rad)
+             * std::sin(dLon / 2) * std::sin(dLon / 2);
+    double c = 2 * std::atan2(std::sqrt(a), std::sqrt(1 - a));
+    return R * c;
+}
