@@ -7,6 +7,7 @@
 #include "MainWindow.h"
 #include "CoordParser.h"
 #include "MessageDialog.h"
+#include "AprsFormat.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -53,6 +54,15 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         "QRadioButton::indicator:unchecked { background: #1e1e1e; "
         "                                     border: 2px solid #555; "
         "                                     border-radius: %6px; }"
+        // Checkboxes need their own indicator styling or they render as a
+        // near-black box on the black background (invisible until hovered).
+        "QCheckBox { color: #e0e0e0; font-size: %1pt; padding: 4px; }"
+        "QCheckBox:checked { color: #40cc60; font-weight: bold; }"
+        "QCheckBox::indicator { width: %4px; height: %4px; }"
+        "QCheckBox::indicator:checked { background: #40cc60; "
+        "                               border: 2px solid #40cc60; border-radius: 3px; }"
+        "QCheckBox::indicator:unchecked { background: #1e1e1e; "
+        "                                 border: 2px solid #888; border-radius: 3px; }"
         "QListWidget { background: #0d0d0d; color: #e0e0e0; border: 1px solid #333;"
         "              border-radius: 6px; font-size: %5pt; }"
         "QListWidget::item { padding: 3px 8px; }"
@@ -63,9 +73,12 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
 
     m_cfg        = new BeaconConfig(this);
     m_gps        = new GpsClient(this);
-    m_tx         = new KissTx(this);
-    m_msgTracker = new MessageTracker(m_tx, m_cfg, this);
-    m_engine     = new BeaconEngine(m_cfg, m_gps, m_tx, this);
+    m_rf         = new KissTx(this);
+    m_is         = new AprsIsClient(m_cfg, this);
+    m_hub        = new TransportHub(m_cfg, m_rf, m_is, this);
+    m_igate      = new IgateService(m_cfg, m_rf, m_is, this);
+    m_msgTracker = new MessageTracker(m_hub, m_cfg, this);
+    m_engine     = new BeaconEngine(m_cfg, m_gps, m_hub, this);
 
     // ── Settings ──────────────────────────────────────────────────────────
     m_ssidEdit    = new QLineEdit(m_cfg->ssid());
@@ -84,8 +97,23 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     m_distSpin->setValue(m_cfg->minDistanceM());
     m_distSpin->setSingleStep(10);
 
+    m_intervalSpin = new QSpinBox();
+    m_intervalSpin->setRange(0, 1440);
+    m_intervalSpin->setSuffix(tr(" min"));
+    m_intervalSpin->setSpecialValueText(tr("off (distance only)"));  // shown at 0
+    m_intervalSpin->setValue(m_cfg->beaconIntervalMin());
+    m_intervalSpin->setSingleStep(1);
+
     m_symbolBox   = new QComboBox();
     // Table + code as one string in itemData "table:code"
+    m_symbolBox->addItem("House VHF (-)",       "/-");
+    m_symbolBox->addItem("Digipeater (#)",      "/#");
+    // I-gate + EOC are APRS *overlay* symbols: the first char is an overlay
+    // letter (not a table id), the second is the base symbol code.
+    //   I-gate = 'I' over the diamond ('&')   → "I&"
+    //   EOC    = 'E' over the diamond ('&')   → "E&"
+    m_symbolBox->addItem("I-gate (I\\&)",       "I&");
+    m_symbolBox->addItem("EOC (E\\&)",          "E&");
     m_symbolBox->addItem("Car (>)",             "/>");
     m_symbolBox->addItem("Person (['])",        "/[");
     m_symbolBox->addItem("Jeep/4x4 (j)",        "/j");
@@ -105,8 +133,72 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     cfgForm->addRow(tr("SSID (call-ssid):"), m_ssidEdit);
     cfgForm->addRow(tr("Digi path:"),        m_pathEdit);
     cfgForm->addRow(tr("Symbol:"),           m_symbolBox);
-    cfgForm->addRow(tr("Comment:"),          m_commentEdit);
     cfgForm->addRow(tr("Min distance:"),     m_distSpin);
+    cfgForm->addRow(tr("Beacon interval:"),  m_intervalSpin);
+
+    // Beacon comment gets its OWN always-visible group (shown in both desktop
+    // and touch layouts) — it's the field operators most want to change, since
+    // it's the text that appears next to the station on the map / aprs.fi.
+    auto *commentGroup = new QGroupBox(tr("Beacon comment (shown on the map / aprs.fi)"));
+    auto *commentLay   = new QVBoxLayout(commentGroup);
+    commentLay->addWidget(m_commentEdit);
+
+    // ── Transports: RF enable + APRS-IS (internet) ──────────────────────────
+    m_rfEnable = new QCheckBox(tr("Enable RF (Direwolf / KISS)"));
+    m_rfEnable->setChecked(m_cfg->rfEnabled());
+
+    m_aprsisEnable = new QCheckBox(tr("Enable APRS-IS (internet)"));
+    m_aprsisEnable->setChecked(m_cfg->aprsisEnabled());
+    m_aprsisServer = new QLineEdit(m_cfg->aprsisServer());
+    m_aprsisServer->setPlaceholderText("rotate.aprs2.net");
+    m_aprsisPort = new QSpinBox();
+    m_aprsisPort->setRange(1, 65535);
+    m_aprsisPort->setValue(m_cfg->aprsisPort());
+    m_aprsisPass = new QLineEdit(m_cfg->aprsisPasscode() >= 0
+                                 ? QString::number(m_cfg->aprsisPasscode()) : QString());
+    m_aprsisPass->setPlaceholderText(tr("auto from callsign"));
+    m_aprsisFilter = new QLineEdit(m_cfg->aprsisFilter());
+    m_aprsisFilter->setPlaceholderText("m/50");
+    m_aprsisLbl = new QLabel(tr("APRS-IS: —"));
+    m_aprsisLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_aprsisLbl->setMinimumWidth(0);
+    m_aprsisLbl->setWordWrap(true);
+
+    auto *isGroup = new QGroupBox(tr("Transports"));
+    auto *isForm  = new QFormLayout(isGroup);
+    isForm->setSpacing(8);
+    isForm->addRow(m_rfEnable);
+    isForm->addRow(m_aprsisEnable);
+    isForm->addRow(tr("APRS-IS server:"), m_aprsisServer);
+    isForm->addRow(tr("Port:"),           m_aprsisPort);
+    isForm->addRow(tr("Passcode:"),       m_aprsisPass);
+    isForm->addRow(tr("Filter:"),         m_aprsisFilter);
+    isForm->addRow(m_aprsisLbl);
+
+    // ── I-gate (RF ↔ internet bridging) ─────────────────────────────────────
+    m_igateRx = new QCheckBox(tr("Gate RF → APRS-IS (forward heard packets)"));
+    m_igateRx->setChecked(m_cfg->igateEnabled());
+    m_igateTx = new QCheckBox(tr("Gate APRS-IS → RF messages (locally-heard only)"));
+    m_igateTx->setChecked(m_cfg->igateTxEnabled());
+    m_igateHeard = new QSpinBox();
+    m_igateHeard->setRange(1, 1440);
+    m_igateHeard->setSuffix(tr(" min"));
+    m_igateHeard->setValue(m_cfg->igateHeardMinutes());
+    m_igatePath = new QLineEdit(m_cfg->igatePathToRf());
+    m_igatePath->setPlaceholderText("WIDE1-1");
+    m_igateLbl = new QLabel(tr("I-gate: idle"));
+    m_igateLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_igateLbl->setMinimumWidth(0);
+    m_igateLbl->setWordWrap(true);
+
+    auto *igGroup = new QGroupBox(tr("I-gate"));
+    auto *igForm  = new QFormLayout(igGroup);
+    igForm->setSpacing(8);
+    igForm->addRow(m_igateRx);
+    igForm->addRow(m_igateTx);
+    igForm->addRow(tr("Heard window:"), m_igateHeard);
+    igForm->addRow(tr("Path to RF:"),   m_igatePath);
+    igForm->addRow(m_igateLbl);
 
     // ── Position source ──────────────────────────────────────────────────
     m_posGpsBtn    = new QRadioButton(tr("GPS (auto via gpsd)"));
@@ -114,13 +206,20 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     auto *posGrp = new QButtonGroup(this);
     posGrp->addButton(m_posGpsBtn);
     posGrp->addButton(m_posManualBtn);
-    // Always default to GPS on startup regardless of the last-saved mode.
-    // Operator intent per field-testing feedback: "prioritize the GPSd
-    // when on start" — the common case is drive-around beaconing; Manual
-    // is the exception used when GPS is unavailable. Force the mode + save
-    // so the engine matches what the radio button shows.
-    m_posGpsBtn->setChecked(true);
-    m_cfg->setPositionMode(BeaconConfig::PosMode::Auto);
+    // Startup mode: REMEMBER the operator's last choice. A fixed home / i-gate
+    // station saved in Manual should boot straight into its saved position (no
+    // GPS, no clicking). We only honour Manual if a manual position was actually
+    // saved — otherwise fall back to GPS so we never sit in Manual with no
+    // coordinates. (Setting the radio here does not rewrite cfg, so the saved
+    // mode survives; onPosModeToggled isn't wired yet at this point.)
+    const bool startManual =
+        (m_cfg->positionMode() == BeaconConfig::PosMode::Manual) && m_cfg->haveManualPos();
+    if (startManual) {
+        m_posManualBtn->setChecked(true);
+    } else {
+        m_posGpsBtn->setChecked(true);
+        m_cfg->setPositionMode(BeaconConfig::PosMode::Auto);  // normalise a stale/empty Manual
+    }
 
     m_manualEdit = new QLineEdit();
     m_manualEdit->setPlaceholderText(
@@ -330,6 +429,8 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     QPushButton *lockBtn  = nullptr;
     if (m_touch) {
         cfgGroup->hide();
+        isGroup->hide();
+        igGroup->hide();
 
         lockBtn = new QPushButton(tr("🌙  Sleep"));
         lockBtn->setStyleSheet(
@@ -367,12 +468,85 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         topBar->addWidget(closeBtn);
         root->addLayout(topBar);
     }
+    if (m_touch) {
+        // Touch: flat full-screen — comment on top, config groups hidden
+        // (set once via desktop), message tabs fill the remaining height.
+        root->addWidget(commentGroup);
+        root->addWidget(cfgGroup);   // hidden above
+        root->addWidget(isGroup);    // hidden above
+        root->addWidget(igGroup);    // hidden above
+        root->addWidget(posGroup);
+        root->addWidget(liveGroup);
+        root->addLayout(btnRow);
+        if (msgTabs) root->addWidget(msgTabs, 1);
+    } else {
+        // Desktop: tuck the tall config groups into tabs so the window stays
+        // compact (no scrolling). Live status + action buttons stay pinned
+        // below the tabs, visible no matter which tab is selected.
+        auto *tabs = new QTabWidget();
+        tabs->setStyleSheet(
+            "QTabWidget::pane { border: 1px solid #333; border-radius: 6px; top: -1px; }"
+            "QTabBar::tab { background: #1e1e1e; color: #e0e0e0; padding: 6px 16px; "
+            "               border: 1px solid #333; border-bottom: none; "
+            "               border-top-left-radius: 6px; border-top-right-radius: 6px; }"
+            "QTabBar::tab:selected { background: #ffa500; color: #000; font-weight: bold; }");
 
-    root->addWidget(cfgGroup);   // hidden in touch mode above
-    root->addWidget(posGroup);
-    root->addWidget(liveGroup);
-    root->addLayout(btnRow);
-    if (msgTabs) root->addWidget(msgTabs, 1);   // touch: tabs fill screen
+        auto *beaconTab = new QWidget();
+        auto *bv = new QVBoxLayout(beaconTab);
+        bv->setContentsMargins(8, 10, 8, 8);
+        bv->addWidget(commentGroup);
+        bv->addWidget(cfgGroup);
+        bv->addWidget(posGroup);
+        bv->addStretch();
+
+        auto *netTab = new QWidget();
+        auto *nv = new QVBoxLayout(netTab);
+        nv->setContentsMargins(8, 10, 8, 8);
+        nv->addWidget(isGroup);
+        nv->addWidget(igGroup);
+        nv->addStretch();
+
+        // Monitor tab: a live, read-only console of everything going in/out —
+        // TX (our beacons/messages), RX (heard on RF + APRS-IS), and i-gate
+        // relays. Populated even when the tab isn't in front.
+        auto *monTab = new QWidget();
+        auto *mv = new QVBoxLayout(monTab);
+        mv->setContentsMargins(8, 10, 8, 8);
+        m_monitor = new QPlainTextEdit();
+        m_monitor->setReadOnly(true);
+        m_monitor->setMaximumBlockCount(1000);   // cap memory; oldest lines drop
+        m_monitor->setStyleSheet(
+            "QPlainTextEdit { background: #0d0d0d; color: #cfe8cf; "
+            "                 border: 1px solid #333; border-radius: 6px; "
+            "                 font-family: 'DejaVu Sans Mono', monospace; font-size: 9pt; }");
+        auto *monHint = new QLabel(tr("Live traffic — TX (sent) · RX (heard) · GATE (relayed). Newest at bottom."));
+        monHint->setStyleSheet("color: #888; font-size: 9pt;");
+        monHint->setWordWrap(true);
+        mv->addWidget(monHint);
+        mv->addWidget(m_monitor, 1);
+
+        tabs->addTab(beaconTab, tr("Beacon"));
+        tabs->addTab(netTab,    tr("APRS-IS / I-gate"));
+        tabs->addTab(monTab,    tr("Monitor"));
+
+        // Feed the monitor from every traffic source.
+        connect(m_rf, &KissTx::packetReceived, this,
+                [this](const QString &s, const QString &d, const QString &p, const QString &i) {
+            appendMonitor("RX RF  " + AprsFormat::buildTnc2(s, d, p, i));
+        });
+        connect(m_is, &AprsIsClient::packetReceived, this,
+                [this](const QString &s, const QString &d, const QString &p, const QString &i) {
+            appendMonitor("RX IS  " + AprsFormat::buildTnc2(s, d, p, i));
+        });
+        connect(m_hub, &TransportHub::txLogged, this,
+                [this](const QString &line) { appendMonitor("TX  " + line); });
+        connect(m_igate, &IgateService::logged, this,
+                [this](const QString &line) { appendMonitor(line); });
+
+        root->addWidget(tabs);
+        root->addWidget(liveGroup);   // pinned — always visible
+        root->addLayout(btnRow);      // Start/Stop + Send — always visible
+    }
     setCentralWidget(central);
 
     // ── Menu bar — Tools > Send APRS Message… ─────────────────────────────
@@ -402,11 +576,49 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     });
     connect(m_distSpin,    QOverload<int>::of(&QSpinBox::valueChanged),
             this, [this](int v) { m_cfg->setMinDistanceM(v); });
+    connect(m_intervalSpin, QOverload<int>::of(&QSpinBox::valueChanged),
+            this, [this](int v) { m_cfg->setBeaconIntervalMin(v); m_engine->rearmIntervalTimer(); });
     connect(m_symbolBox,   QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) {
         QString code = m_symbolBox->currentData().toString();  // "/>"
         if (code.size() >= 2)
             m_cfg->setSymbol(code.at(0), code.at(1));
+    });
+
+    // Transports + APRS-IS + i-gate. Anything that changes the APRS-IS login
+    // target/params calls reconnect() so the change takes effect live.
+    connect(m_rfEnable, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg->setRfEnabled(on); refreshLive();
+    });
+    connect(m_aprsisEnable, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg->setAprsisEnabled(on); m_is->reconnect(); refreshLive();
+    });
+    connect(m_aprsisServer, &QLineEdit::editingFinished, this, [this]() {
+        m_cfg->setAprsisServer(m_aprsisServer->text().trimmed()); m_is->reconnect();
+    });
+    connect(m_aprsisPort, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
+        m_cfg->setAprsisPort(v); m_is->reconnect();
+    });
+    connect(m_aprsisPass, &QLineEdit::editingFinished, this, [this]() {
+        const QString t = m_aprsisPass->text().trimmed();
+        bool ok = false; int code = t.toInt(&ok);
+        m_cfg->setAprsisPasscode((t.isEmpty() || !ok) ? -1 : code);
+        m_is->reconnect();
+    });
+    connect(m_aprsisFilter, &QLineEdit::editingFinished, this, [this]() {
+        m_cfg->setAprsisFilter(m_aprsisFilter->text().trimmed()); m_is->reconnect();
+    });
+    connect(m_igateRx, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg->setIgateEnabled(on); refreshLive();
+    });
+    connect(m_igateTx, &QCheckBox::toggled, this, [this](bool on) {
+        m_cfg->setIgateTxEnabled(on); refreshLive();
+    });
+    connect(m_igateHeard, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
+        m_cfg->setIgateHeardMinutes(v);
+    });
+    connect(m_igatePath, &QLineEdit::editingFinished, this, [this]() {
+        m_cfg->setIgatePathToRf(m_igatePath->text().trimmed().toUpper());
     });
 
     connect(m_startBtn,    &QPushButton::clicked, this, &MainWindow::onStartStopClicked);
@@ -436,7 +648,8 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     connect(m_engine, &BeaconEngine::beaconFired,     this, &MainWindow::refreshLive);
     connect(m_engine, &BeaconEngine::distanceChanged, this, &MainWindow::refreshLive);
     connect(m_gps,    &GpsClient::statusChanged,      this, &MainWindow::refreshLive);
-    connect(m_tx,     &KissTx::statusChanged,         this, &MainWindow::refreshLive);
+    connect(m_hub,    &TransportHub::statusChanged,   this, &MainWindow::refreshLive);
+    connect(m_igate,  &IgateService::activity,        this, &MainWindow::refreshLive);
 
     // 1s tick so "N seconds ago" stays fresh even when nothing else changes
     m_uiTick = new QTimer(this);
@@ -445,11 +658,11 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     m_uiTick->start();
 
     refreshLive();
-    // Initial enable state — Manual widgets disabled because we default
-    // to GPS mode at startup. onPosModeToggled maintains this on any
-    // radio-button change thereafter.
-    m_manualEdit->setEnabled(false);
-    m_manualSetBtn->setEnabled(false);
+    // Initial enable state — match the startup mode chosen above (Manual
+    // widgets enabled only when we booted into a saved Manual position).
+    // onPosModeToggled maintains this on any radio-button change thereafter.
+    m_manualEdit->setEnabled(startManual);
+    m_manualSetBtn->setEnabled(startManual);
 
     if (m_touch) {
         onInlineTextChanged("");
@@ -493,10 +706,34 @@ void MainWindow::refreshLive()
         m_gpsLbl->setStyleSheet("color: #ff6060;");
     }
 
-    // KISS
-    m_kissLbl->setText(tr("KISS: %1").arg(m_tx->status()));
-    m_kissLbl->setStyleSheet(m_tx->isConnected()
+    // Transports — RF (KISS) always shown in Live; APRS-IS + i-gate status
+    // live in their config groups (hidden in touch mode, harmless to update).
+    m_kissLbl->setText(tr("RF (KISS): %1").arg(m_rf->status()));
+    m_kissLbl->setStyleSheet((m_cfg->rfEnabled() && m_rf->isConnected())
         ? "color: #40cc60;" : "color: #ff6060;");
+    if (m_aprsisLbl) {
+        if (!m_cfg->aprsisEnabled()) {
+            m_aprsisLbl->setText(tr("APRS-IS: off"));
+            m_aprsisLbl->setStyleSheet("color: #888;");
+        } else {
+            m_aprsisLbl->setText(tr("APRS-IS: %1").arg(m_is->status()));
+            m_aprsisLbl->setStyleSheet(m_is->isConnected()
+                ? "color: #40cc60;" : "color: #ff6060;");
+        }
+    }
+    if (m_igateLbl) {
+        if (!m_cfg->igateEnabled()) {
+            m_igateLbl->setText(tr("I-gate: off"));
+            m_igateLbl->setStyleSheet("color: #888;");
+        } else {
+            m_igateLbl->setText(tr("I-gate: ↑%1 to internet · ↓%2 to RF · %3 heard local%4")
+                .arg(m_igate->gatedUp())
+                .arg(m_igate->gatedDown())
+                .arg(m_igate->heardLocalCount())
+                .arg(m_cfg->igateTxEnabled() ? QString() : tr("  (RX only)")));
+            m_igateLbl->setStyleSheet("color: #40cc60;");
+        }
+    }
 
     // Last-beacon
     if (m_engine->haveEverBeaconed()) {
@@ -525,6 +762,13 @@ void MainWindow::refreshLive()
     m_countLbl->setText(tr("Beacons sent: %1").arg(m_engine->beaconCount()));
 }
 
+void MainWindow::appendMonitor(const QString &line)
+{
+    if (!m_monitor) return;   // only exists in the desktop layout
+    m_monitor->appendPlainText(
+        QDateTime::currentDateTime().toString("HH:mm:ss ") + line);
+}
+
 void MainWindow::onPosModeToggled()
 {
     bool manual = m_posManualBtn->isChecked();
@@ -537,6 +781,18 @@ void MainWindow::onPosModeToggled()
     // accidentally type into a field that won't affect anything.
     m_manualEdit->setEnabled(manual);
     m_manualSetBtn->setEnabled(manual);
+    // Switching to Manual: pre-fill the coordinate box with the LAST GPS
+    // position we recorded, so a station sitting on a good fix can just flip to
+    // Manual, hit Set, and unplug the GPS. Only fill when the box is empty, so
+    // a previously-saved home position (pre-filled at startup) isn't clobbered.
+    if (manual && m_manualEdit->text().trimmed().isEmpty()
+        && m_gps->lastFixMsecSinceEpoch() > 0) {
+        m_manualEdit->setText(QString("%1, %2")
+            .arg(QString::number(m_gps->lat(), 'f', 5))
+            .arg(QString::number(m_gps->lon(), 'f', 5)));
+        m_manualParsedLbl->setText(tr("Filled from last GPS fix — click Set to save it"));
+        m_manualParsedLbl->setStyleSheet("color: #888; font-size: 9pt;");
+    }
     refreshLive();
 }
 
@@ -570,7 +826,7 @@ void MainWindow::onManualSetClicked()
 
 void MainWindow::onSendMessage()
 {
-    MessageDialog dlg(m_cfg, m_tx, m_msgTracker, this);
+    MessageDialog dlg(m_cfg, m_hub, m_msgTracker, this);
     dlg.exec();
 }
 
@@ -596,8 +852,9 @@ void MainWindow::onInlineSendClicked()
         m_msgStatus->setStyleSheet("color: #ff6060; font-size: 12pt;");
         return;
     }
-    if (!m_tx->sendMessage(m_cfg->ssid(), to, m_cfg->digiPath(), tx, id)) {
-        m_msgStatus->setText(tr("Send failed: %1").arg(m_tx->status()));
+    if (!m_hub->sendMessage(m_cfg->ssid(), to, m_cfg->digiPath(), tx, id)) {
+        m_msgStatus->setText(tr("Send failed — no transport connected (RF: %1)")
+                                 .arg(m_rf->status()));
         m_msgStatus->setStyleSheet("color: #ff6060; font-size: 12pt;");
         return;
     }

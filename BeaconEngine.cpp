@@ -8,7 +8,7 @@
 #include <QDateTime>
 #include <cmath>
 
-BeaconEngine::BeaconEngine(BeaconConfig *cfg, GpsClient *gps, KissTx *tx,
+BeaconEngine::BeaconEngine(BeaconConfig *cfg, GpsClient *gps, TransportHub *tx,
                            QObject *parent)
     : QObject(parent)
     , m_cfg(cfg)
@@ -17,6 +17,11 @@ BeaconEngine::BeaconEngine(BeaconConfig *cfg, GpsClient *gps, KissTx *tx,
 {
     connect(m_gps, &GpsClient::positionUpdate,
             this, &BeaconEngine::onPosition);
+
+    // Periodic (time-based) beacon — the heartbeat that keeps a stationary
+    // station on the map. Distance triggers still fire independently.
+    m_intervalTimer = new QTimer(this);
+    connect(m_intervalTimer, &QTimer::timeout, this, &BeaconEngine::onIntervalTick);
 }
 
 void BeaconEngine::start()
@@ -46,12 +51,16 @@ void BeaconEngine::start()
             emit beaconFired();
         }
     }
+
+    // Start the periodic heartbeat so a stationary station keeps beaconing.
+    rearmIntervalTimer();
 }
 
 void BeaconEngine::stop()
 {
     if (!m_running) return;
     m_running = false;
+    if (m_intervalTimer) m_intervalTimer->stop();
     emit runningChanged(false);
     // No final "leaving the air" beacon — APRS convention doesn't require it.
     // Deliberately keep m_lastLat/m_lastLon so the "since" display remains
@@ -137,6 +146,46 @@ void BeaconEngine::setManualPosition(double lat, double lon)
                                  m_cfg->symbolTable(), m_cfg->symbolCode(),
                                  m_cfg->comment())) {
         m_lastLat = lat; m_lastLon = lon;
+        m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+        ++m_beaconCount;
+        emit beaconFired();
+    }
+}
+
+void BeaconEngine::rearmIntervalTimer()
+{
+    if (!m_intervalTimer) return;
+    const int mins = m_cfg->beaconIntervalMin();
+    if (m_running && mins > 0)
+        m_intervalTimer->start(mins * 60 * 1000);
+    else
+        m_intervalTimer->stop();
+}
+
+void BeaconEngine::onIntervalTick()
+{
+    // Time-based beacon: re-announce our current position regardless of
+    // movement, so a stationary station doesn't age off the map. Uses the
+    // manual fixed position if set, otherwise the live GPS fix.
+    if (!m_running) return;
+
+    double lat, lon;
+    if (m_cfg->positionMode() == BeaconConfig::PosMode::Manual) {
+        if (!m_cfg->haveManualPos()) return;
+        lat = m_cfg->manualLat();
+        lon = m_cfg->manualLon();
+    } else {
+        if (!m_gps->hasFix()) return;   // no fix right now — skip this heartbeat
+        lat = m_gps->lat();
+        lon = m_gps->lon();
+    }
+
+    if (m_tx->sendPositionBeacon(lat, lon,
+                                 m_cfg->ssid(), m_cfg->digiPath(),
+                                 m_cfg->symbolTable(), m_cfg->symbolCode(),
+                                 m_cfg->comment())) {
+        m_lastLat = lat; m_lastLon = lon;
+        m_haveLast = true;
         m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
         ++m_beaconCount;
         emit beaconFired();

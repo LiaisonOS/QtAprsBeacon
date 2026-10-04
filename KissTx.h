@@ -44,6 +44,13 @@ public:
                      const QString &text,
                      const QString &msgNo);
 
+    // Transmit an arbitrary APRS info payload as a UI frame from fromSsidCall
+    // over digiPath. Used by the i-gate to put a third-party ("}") packet on
+    // RF when gating an APRS-IS message down to a locally-heard station.
+    bool sendInfo(const QString &fromSsidCall,
+                  const QString &digiPath,
+                  const QString &info);
+
     bool    isConnected() const;
     QString status() const { return m_status; }
 
@@ -55,6 +62,12 @@ signals:
     // (e.g. ":VA2OPS-2 :ack00042" for a message ACK).
     void frameReceived(const QString &src, const QString &dest,
                        const QString &info);
+    // Same event, but also carries the decoded digipeater path (comma-joined,
+    // used hops marked with '*'). The i-gate needs the path to build a correct
+    // qAR-forwarded line and to honour NOGATE/RFONLY; MessageTracker doesn't,
+    // so it stays on the simpler frameReceived above.
+    void packetReceived(const QString &src, const QString &dest,
+                        const QString &path, const QString &info);
 
 private slots:
     void onConnected();
@@ -87,9 +100,6 @@ private:
                             QChar symTable, QChar symCode,
                             const QString &comment);
     static QByteArray kissWrap(const QByteArray &ax25);
-    static QString formatAprsPos(double lat, double lon,
-                                 QChar symTable, QChar symCode,
-                                 const QString &comment);
 
     // Called by onReadyRead — pulls a complete KISS frame out of m_rxBuf
     // (starts with FEND, ends with FEND, bytes in between are stuffed).

@@ -31,7 +31,9 @@
 //
 
 #include "KissTx.h"
+#include "AprsFormat.h"
 #include <QDateTime>
+#include <QStringList>
 #include <QtGlobal>
 #include <cmath>
 
@@ -107,36 +109,6 @@ QByteArray KissTx::encodeCall(const QString &callSsid, bool lastAddr,
     return out;
 }
 
-QString KissTx::formatAprsPos(double lat, double lon,
-                              QChar symTable, QChar symCode,
-                              const QString &comment)
-{
-    // APRS uncompressed position, no timestamp, no messaging:
-    //   !DDMM.mmN/DDDMM.mmW>Comment
-    //   |^^^^^^^ ^          ^
-    //   |lat     table      code
-    //   pos-no-timestamp-no-msg
-    bool north = lat >= 0.0;
-    bool east  = lon >= 0.0;
-    double aLat = std::fabs(lat);
-    double aLon = std::fabs(lon);
-    int  latDeg = static_cast<int>(aLat);
-    int  lonDeg = static_cast<int>(aLon);
-    double latMin = (aLat - latDeg) * 60.0;
-    double lonMin = (aLon - lonDeg) * 60.0;
-
-    return QString("!%1%2%3%4%5%6%7%8%9")
-        .arg(latDeg,   2, 10, QLatin1Char('0'))
-        .arg(latMin, 5, 'f', 2, QLatin1Char('0'))
-        .arg(north ? QChar('N') : QChar('S'))
-        .arg(symTable)
-        .arg(lonDeg,   3, 10, QLatin1Char('0'))
-        .arg(lonMin, 5, 'f', 2, QLatin1Char('0'))
-        .arg(east  ? QChar('E') : QChar('W'))
-        .arg(symCode)
-        .arg(comment.left(43));   // APRS spec: comment max 43 chars
-}
-
 QByteArray KissTx::buildUiFrame(const QString &srcSsid,
                                 const QString &digiPath,
                                 const QByteArray &info)
@@ -173,7 +145,7 @@ QByteArray KissTx::buildUiFrame(double lat, double lon,
                                 QChar symTable, QChar symCode,
                                 const QString &comment)
 {
-    QString info = formatAprsPos(lat, lon, symTable, symCode, comment);
+    QString info = AprsFormat::positionInfo(lat, lon, symTable, symCode, comment);
     return buildUiFrame(srcSsid, digiPath, info.toLatin1());
 }
 
@@ -213,6 +185,27 @@ bool KissTx::sendPositionBeacon(double lat, double lon,
     }
     QByteArray ax25 = buildUiFrame(lat, lon, ssidCall, digiPath,
                                     symTable, symCode, comment);
+    QByteArray wire = kissWrap(ax25);
+    qint64 n = m_sock->write(wire);
+    if (n <= 0) {
+        setStatus(QString("KISS write failed: %1").arg(m_sock->errorString()));
+        return false;
+    }
+    m_sock->flush();
+    emit beaconSent(static_cast<int>(n));
+    return true;
+}
+
+bool KissTx::sendInfo(const QString &fromSsidCall,
+                      const QString &digiPath,
+                      const QString &info)
+{
+    if (!isConnected()) {
+        setStatus("KISS not connected — packet skipped");
+        retryConnect();
+        return false;
+    }
+    QByteArray ax25 = buildUiFrame(fromSsidCall, digiPath, info.toLatin1());
     QByteArray wire = kissWrap(ax25);
     qint64 n = m_sock->write(wire);
     if (n <= 0) {
@@ -301,10 +294,16 @@ void KissTx::processAx25(const QByteArray &ax25)
     QString src = decodeCall(ax25.mid(off, 7), &last);
     if (src.isEmpty()) return;
     off += 7;
-    // Skip digi addresses (up to 8 * 7 bytes)
+    // Collect digi addresses (up to 8 * 7 bytes). Mark hops that have already
+    // been repeated (H-bit, 0x80 of the SSID byte) with a trailing '*' so the
+    // i-gate can forward a correct path and honour used/NOGATE semantics.
+    QStringList digis;
     int hops = 0;
     while (!last && hops < 8 && off + 7 <= ax25.size()) {
-        (void) decodeCall(ax25.mid(off, 7), &last);
+        const QByteArray blk = ax25.mid(off, 7);
+        const QString call = decodeCall(blk, &last);
+        const bool used = (static_cast<quint8>(blk.at(6)) & 0x80) != 0;
+        if (!call.isEmpty()) digis << (used ? call + "*" : call);
         off += 7;
         ++hops;
     }
@@ -315,7 +314,10 @@ void KissTx::processAx25(const QByteArray &ax25)
     if (ctrl != 0x03) return;   // only UI frames
     if (pid  != 0xF0) return;   // only "no L3" (APRS)
     QByteArray info = ax25.mid(off + 2);
-    emit frameReceived(src, dest, QString::fromLatin1(info));
+    const QString infoStr = QString::fromLatin1(info);
+    const QString path = digis.join(',');
+    emit packetReceived(src, dest, path, infoStr);
+    emit frameReceived(src, dest, infoStr);
 }
 
 bool KissTx::sendMessage(const QString &fromSsidCall,
@@ -329,23 +331,9 @@ bool KissTx::sendMessage(const QString &fromSsidCall,
         retryConnect();
         return false;
     }
-    // APRS message payload: :ADDRESSEE:text{msgno
-    // ADDRESSEE = exactly 9 chars, left-justified, space-padded.
-    QString addr = toCall.trimmed().toUpper();
-    if (addr.size() > 9) addr = addr.left(9);
-    while (addr.size() < 9) addr.append(' ');
-
-    QString textClean = text;
-    // APRS spec forbids | and ~ in message text (used as delimiters).
-    // Strip newlines too so a paste with a newline doesn't split the frame.
-    textClean.remove('\n');
-    textClean.remove('\r');
-    textClean.replace('|', '/');
-    textClean.replace('~', '-');
-    if (textClean.size() > 67) textClean = textClean.left(67);
-
-    QString info = ":" + addr + ":" + textClean;
-    if (!msgNo.isEmpty()) info += "{" + msgNo.left(5);
+    // APRS message payload: :ADDRESSEE:text{msgno  (built by the shared helper
+    // so an RF message and an APRS-IS message carry identical bytes).
+    QString info = AprsFormat::messageInfo(toCall, text, msgNo);
 
     QByteArray ax25 = buildUiFrame(fromSsidCall, digiPath, info.toLatin1());
     QByteArray wire = kissWrap(ax25);

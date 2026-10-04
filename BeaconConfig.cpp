@@ -63,6 +63,12 @@ void BeaconConfig::load()
         if (d < 5) d = 5;
         m_minDistanceM = d;
     }
+    if (o.contains("beacon_interval_min")) {
+        int v = o.value("beacon_interval_min").toInt(30);
+        if (v < 0)    v = 0;
+        if (v > 1440) v = 1440;
+        m_beaconIntervalMin = v;
+    }
     if (o.contains("pos_mode"))
         m_posMode = (o.value("pos_mode").toString() == "manual")
                     ? PosMode::Manual : PosMode::Auto;
@@ -78,6 +84,26 @@ void BeaconConfig::load()
         if (v > 99999) v = 1;
         m_msgCounter = v;
     }
+    // Transports + i-gate — absent keys keep the RF-only defaults above, so an
+    // existing aprsbeacon.json behaves exactly as before the upgrade.
+    if (o.contains("rf_enabled"))      m_rfEnabled      = o.value("rf_enabled").toBool(true);
+    if (o.contains("aprsis_enabled"))  m_aprsisEnabled  = o.value("aprsis_enabled").toBool(false);
+    if (o.contains("aprsis_server"))   m_aprsisServer   = o.value("aprsis_server").toString(m_aprsisServer);
+    if (o.contains("aprsis_port")) {
+        int p = o.value("aprsis_port").toInt(14580);
+        if (p > 0 && p < 65536) m_aprsisPort = p;
+    }
+    if (o.contains("aprsis_passcode")) m_aprsisPasscode = o.value("aprsis_passcode").toInt(-1);
+    if (o.contains("aprsis_filter"))   m_aprsisFilter   = o.value("aprsis_filter").toString(m_aprsisFilter);
+    if (o.contains("igate_enabled"))   m_igateEnabled   = o.value("igate_enabled").toBool(false);
+    if (o.contains("igate_tx_enabled")) m_igateTxEnabled = o.value("igate_tx_enabled").toBool(false);
+    if (o.contains("igate_heard_minutes")) {
+        int m = o.value("igate_heard_minutes").toInt(30);
+        if (m < 1)    m = 1;
+        if (m > 1440) m = 1440;
+        m_igateHeardMinutes = m;
+    }
+    if (o.contains("igate_path_to_rf")) m_igatePathToRf = o.value("igate_path_to_rf").toString(m_igatePathToRf);
 }
 
 void BeaconConfig::save() const
@@ -90,6 +116,7 @@ void BeaconConfig::save() const
     o["sym_table"]      = QString(m_symbolTable);
     o["sym_code"]       = QString(m_symbolCode);
     o["min_distance_m"] = m_minDistanceM;
+    o["beacon_interval_min"] = m_beaconIntervalMin;
     o["pos_mode"]       = (m_posMode == PosMode::Manual ? "manual" : "auto");
     if (m_haveManualPos) {
         o["manual_lat"] = m_manualLat;
@@ -97,6 +124,16 @@ void BeaconConfig::save() const
     }
     if (!m_lastMsgTo.isEmpty()) o["last_msg_to"] = m_lastMsgTo;
     o["msg_counter"] = m_msgCounter;
+    o["rf_enabled"]          = m_rfEnabled;
+    o["aprsis_enabled"]      = m_aprsisEnabled;
+    o["aprsis_server"]       = m_aprsisServer;
+    o["aprsis_port"]         = m_aprsisPort;
+    o["aprsis_passcode"]     = m_aprsisPasscode;
+    o["aprsis_filter"]       = m_aprsisFilter;
+    o["igate_enabled"]       = m_igateEnabled;
+    o["igate_tx_enabled"]    = m_igateTxEnabled;
+    o["igate_heard_minutes"] = m_igateHeardMinutes;
+    o["igate_path_to_rf"]    = m_igatePathToRf;
     QFile f(m_path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
     f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
@@ -125,6 +162,16 @@ void BeaconConfig::setMinDistanceM(int m)
     m_minDistanceM = m; save(); emit changed();
 }
 
+void BeaconConfig::setBeaconIntervalMin(int minutes)
+{
+    if (minutes < 0)    minutes = 0;
+    if (minutes > 1440) minutes = 1440;
+    if (m_beaconIntervalMin == minutes) return;
+    m_beaconIntervalMin = minutes;
+    save();
+    emit changed();
+}
+
 void BeaconConfig::setPositionMode(PosMode m)
 {
     if (m_posMode == m) return;
@@ -151,3 +198,40 @@ void BeaconConfig::bumpMsgId()
     save();
     emit changed();
 }
+
+void BeaconConfig::setRfEnabled(bool on)
+{ if (m_rfEnabled == on) return; m_rfEnabled = on; save(); emit changed(); }
+
+void BeaconConfig::setAprsisEnabled(bool on)
+{ if (m_aprsisEnabled == on) return; m_aprsisEnabled = on; save(); emit changed(); }
+
+void BeaconConfig::setAprsisServer(const QString &host)
+{ QString h = host.trimmed(); if (m_aprsisServer == h || h.isEmpty()) return; m_aprsisServer = h; save(); emit changed(); }
+
+void BeaconConfig::setAprsisPort(int port)
+{ if (port <= 0 || port >= 65536 || m_aprsisPort == port) return; m_aprsisPort = port; save(); emit changed(); }
+
+void BeaconConfig::setAprsisPasscode(int code)
+{ if (m_aprsisPasscode == code) return; m_aprsisPasscode = code; save(); emit changed(); }
+
+void BeaconConfig::setAprsisFilter(const QString &f)
+{ QString v = f.trimmed(); if (m_aprsisFilter == v) return; m_aprsisFilter = v; save(); emit changed(); }
+
+void BeaconConfig::setIgateEnabled(bool on)
+{ if (m_igateEnabled == on) return; m_igateEnabled = on; save(); emit changed(); }
+
+void BeaconConfig::setIgateTxEnabled(bool on)
+{ if (m_igateTxEnabled == on) return; m_igateTxEnabled = on; save(); emit changed(); }
+
+void BeaconConfig::setIgateHeardMinutes(int minutes)
+{
+    if (minutes < 1)    minutes = 1;
+    if (minutes > 1440) minutes = 1440;
+    if (m_igateHeardMinutes == minutes) return;
+    m_igateHeardMinutes = minutes;
+    save();
+    emit changed();
+}
+
+void BeaconConfig::setIgatePathToRf(const QString &p)
+{ QString v = p.trimmed().toUpper(); if (m_igatePathToRf == v) return; m_igatePathToRf = v; save(); emit changed(); }

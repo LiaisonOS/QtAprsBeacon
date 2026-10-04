@@ -14,14 +14,14 @@
 #include <QPushButton>
 #include <QListWidget>
 #include "BeaconConfig.h"
-#include "KissTx.h"
+#include "TransportHub.h"
 #include "MessageTracker.h"
 
 class MessageDialog : public QDialog
 {
     Q_OBJECT
 public:
-    MessageDialog(BeaconConfig *cfg, KissTx *tx, MessageTracker *tracker,
+    MessageDialog(BeaconConfig *cfg, TransportHub *tx, MessageTracker *tracker,
                   QWidget *parent = nullptr);
 
 private slots:
@@ -34,7 +34,7 @@ private:
     void refreshHistory();
 
     BeaconConfig   *m_cfg;
-    KissTx         *m_tx;
+    TransportHub   *m_tx;
     MessageTracker *m_tracker;
 
     QLineEdit      *m_toEdit;

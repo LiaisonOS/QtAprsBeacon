@@ -12,7 +12,7 @@
 #include <QDateTime>
 #include <QRegularExpression>
 
-MessageDialog::MessageDialog(BeaconConfig *cfg, KissTx *tx,
+MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
                              MessageTracker *tracker, QWidget *parent)
     : QDialog(parent)
     , m_cfg(cfg)
@@ -161,7 +161,8 @@ void MessageDialog::onSendClicked()
 
     if (!m_tx->sendMessage(m_cfg->ssid(), to,
                            m_cfg->digiPath(), tx, id)) {
-        m_statusLbl->setText(tr("Send failed: %1").arg(m_tx->status()));
+        m_statusLbl->setText(tr("Send failed — no transport connected "
+                                "(check RF / APRS-IS status)"));
         m_statusLbl->setStyleSheet("color: #ff6060; font-size: 13pt;");
         return;
     }

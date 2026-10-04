@@ -17,7 +17,7 @@
 #include <QString>
 #include <QDateTime>
 #include <QList>
-#include "KissTx.h"
+#include "TransportHub.h"
 #include "BeaconConfig.h"
 
 struct SentMessage {
@@ -45,7 +45,7 @@ public:
     // Constructor takes cfg so we can filter inbound messages addressed
     // to our own SSID (:MYCALL   :text{id) rather than displaying every
     // APRS message on the channel.
-    MessageTracker(KissTx *tx, BeaconConfig *cfg, QObject *parent = nullptr);
+    MessageTracker(TransportHub *tx, BeaconConfig *cfg, QObject *parent = nullptr);
 
     // Called by MessageDialog right after a successful KissTx::sendMessage.
     // Adds the message to the pending list.
@@ -75,7 +75,7 @@ private:
     bool parseMessageForUs(const QString &info,
                            QString *text, QString *id) const;
 
-    KissTx            *m_tx;
+    TransportHub      *m_tx;
     BeaconConfig      *m_cfg;
     QList<SentMessage> m_sent;    // capped to 100 entries
     QList<RecvMessage> m_recv;    // capped to 100 entries

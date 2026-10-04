@@ -14,7 +14,12 @@ SOURCES += \
     BeaconEngine.cpp \
     CoordParser.cpp \
     MessageDialog.cpp \
-    MessageTracker.cpp
+    MessageTracker.cpp \
+    AprsFormat.cpp \
+    AprsPasscode.cpp \
+    AprsIsClient.cpp \
+    TransportHub.cpp \
+    IgateService.cpp
 
 HEADERS += \
     MainWindow.h \
@@ -24,4 +29,9 @@ HEADERS += \
     BeaconEngine.h \
     CoordParser.h \
     MessageDialog.h \
-    MessageTracker.h
+    MessageTracker.h \
+    AprsFormat.h \
+    AprsPasscode.h \
+    AprsIsClient.h \
+    TransportHub.h \
+    IgateService.h

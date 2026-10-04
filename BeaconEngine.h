@@ -11,15 +11,16 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 #include "BeaconConfig.h"
 #include "GpsClient.h"
-#include "KissTx.h"
+#include "TransportHub.h"
 
 class BeaconEngine : public QObject
 {
     Q_OBJECT
 public:
-    BeaconEngine(BeaconConfig *cfg, GpsClient *gps, KissTx *tx,
+    BeaconEngine(BeaconConfig *cfg, GpsClient *gps, TransportHub *tx,
                  QObject *parent = nullptr);
 
     bool    isRunning() const { return m_running; }
@@ -40,6 +41,10 @@ public slots:
     // remains meaningful when queried between updates.
     void setManualPosition(double lat, double lon);
 
+    // (Re)start or stop the periodic beacon timer to match the current running
+    // state and the configured interval. Call after the interval changes.
+    void rearmIntervalTimer();
+
 signals:
     void runningChanged(bool running);
     void beaconFired();     // just sent one — UI should refresh
@@ -47,6 +52,7 @@ signals:
 
 private slots:
     void onPosition(double lat, double lon, bool hasFix);
+    void onIntervalTick();   // periodic (time-based) beacon
 
 private:
     static double haversineM(double lat1, double lon1,
@@ -54,7 +60,9 @@ private:
 
     BeaconConfig  *m_cfg;
     GpsClient     *m_gps;
-    KissTx        *m_tx;
+    TransportHub  *m_tx;
+
+    QTimer *m_intervalTimer = nullptr;   // periodic beacon (fixed-station keepalive)
 
     bool    m_running = false;
     bool    m_haveLast = false;

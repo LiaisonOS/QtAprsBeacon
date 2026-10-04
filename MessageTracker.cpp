@@ -7,10 +7,10 @@
 #include "MessageTracker.h"
 #include <QRegularExpression>
 
-MessageTracker::MessageTracker(KissTx *tx, BeaconConfig *cfg, QObject *parent)
+MessageTracker::MessageTracker(TransportHub *tx, BeaconConfig *cfg, QObject *parent)
     : QObject(parent), m_tx(tx), m_cfg(cfg)
 {
-    connect(m_tx, &KissTx::frameReceived,
+    connect(m_tx, &TransportHub::frameReceived,
             this, &MessageTracker::onFrameReceived);
 }
 
