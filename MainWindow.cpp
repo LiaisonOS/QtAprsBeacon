@@ -18,6 +18,9 @@
 #include <QAction>
 #include <QDateTime>
 #include <QProcess>
+#include <QFrame>
+#include <QScroller>
+#include <QScrollArea>
 
 MainWindow::MainWindow(bool touch, QWidget *parent)
     : QMainWindow(parent)
@@ -468,17 +471,41 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         topBar->addWidget(closeBtn);
         root->addLayout(topBar);
     }
+    // Small screens: the middle of the window scrolls; the top bar (touch)
+    // and the Start/Stop/Send row stay pinned, so they are always reachable.
+    auto *scroll = new QScrollArea();
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    const int sbw = m_touch ? 22 : 12;
+    scroll->setStyleSheet(QString(
+        "QScrollArea { background: #121212; }"
+        "QScrollBar:vertical { background: #1a1a1a; width: %1px; margin: 0; }"
+        "QScrollBar::handle:vertical { background: #444; border-radius: %2px; min-height: 40px; }"
+        "QScrollBar::handle:vertical:hover { background: #ffa500; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }")
+        .arg(sbw).arg(sbw / 2));
+    auto *body  = new QWidget();
+    auto *bodyV = new QVBoxLayout(body);
+    bodyV->setContentsMargins(0, 0, m_touch ? 6 : 4, 0);   // room for the scrollbar
+    bodyV->setSpacing(10);
+    scroll->setWidget(body);
+    if (m_touch)   // drag the content with a finger
+        QScroller::grabGesture(scroll->viewport(), QScroller::LeftMouseButtonGesture);
+
     if (m_touch) {
         // Touch: flat full-screen — comment on top, config groups hidden
         // (set once via desktop), message tabs fill the remaining height.
-        root->addWidget(commentGroup);
-        root->addWidget(cfgGroup);   // hidden above
-        root->addWidget(isGroup);    // hidden above
-        root->addWidget(igGroup);    // hidden above
-        root->addWidget(posGroup);
-        root->addWidget(liveGroup);
-        root->addLayout(btnRow);
-        if (msgTabs) root->addWidget(msgTabs, 1);
+        bodyV->addWidget(commentGroup);
+        bodyV->addWidget(cfgGroup);   // hidden above
+        bodyV->addWidget(isGroup);    // hidden above
+        bodyV->addWidget(igGroup);    // hidden above
+        bodyV->addWidget(posGroup);
+        bodyV->addWidget(liveGroup);
+        if (msgTabs) bodyV->addWidget(msgTabs, 1);
+        root->addWidget(scroll, 1);
+        root->addLayout(btnRow);      // pinned below the scroll
     } else {
         // Desktop: tuck the tall config groups into tabs so the window stays
         // compact (no scrolling). Live status + action buttons stay pinned
@@ -543,9 +570,10 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         connect(m_igate, &IgateService::logged, this,
                 [this](const QString &line) { appendMonitor(line); });
 
-        root->addWidget(tabs);
-        root->addWidget(liveGroup);   // pinned — always visible
-        root->addLayout(btnRow);      // Start/Stop + Send — always visible
+        bodyV->addWidget(tabs, 1);
+        bodyV->addWidget(liveGroup);
+        root->addWidget(scroll, 1);
+        root->addLayout(btnRow);      // Start/Stop + Send — always visible (pinned)
     }
     setCentralWidget(central);
 

@@ -6,6 +6,11 @@
 //
 
 #include "MessageDialog.h"
+#include <QScrollArea>
+#include <QScroller>
+#include <QFrame>
+#include <QScreen>
+#include <QGuiApplication>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -21,8 +26,9 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
 {
     setWindowTitle(tr("Send APRS Message"));
     setModal(true);
-    // Big enough for a 7" 800x480 field screen — fills most of it.
-    setMinimumSize(760, 520);
+    // Fits any screen: the form + history scroll, the buttons stay pinned
+    // (see the layout below); the opening size follows the screen.
+    setMinimumSize(520, 320);
 
     setStyleSheet(
         "QDialog { background: #1a1a1a; color: #e0e0e0; }"
@@ -98,15 +104,37 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
     auto *historyLbl = new QLabel(tr("Recent sent (✓ = ACKed):"));
     historyLbl->setStyleSheet("color: #ffa500; font-size: 12pt; font-weight: bold;");
 
+    // Form, status and history scroll; Close / Send stay pinned at the
+    // bottom, so SEND is always reachable on a small or scaled screen.
+    auto *body  = new QWidget();
+    body->setStyleSheet("background: #1a1a1a;");
+    auto *bodyV = new QVBoxLayout(body);
+    bodyV->setContentsMargins(0, 0, 6, 0);
+    bodyV->setSpacing(14);
+    bodyV->addLayout(form);
+    bodyV->addWidget(m_statusLbl);
+    bodyV->addSpacing(6);
+    bodyV->addWidget(historyLbl);
+    bodyV->addWidget(m_history, 1);
+    auto *scroll = new QScrollArea();
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet(
+        "QScrollArea { background: #1a1a1a; }"
+        "QScrollBar:vertical { background: #1a1a1a; width: 16px; margin: 0; }"
+        "QScrollBar::handle:vertical { background: #444; border-radius: 8px; min-height: 40px; }"
+        "QScrollBar::handle:vertical:hover { background: #ffa500; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }");
+    scroll->setWidget(body);
+    QScroller::grabGesture(scroll->viewport(), QScroller::LeftMouseButtonGesture);   // finger drag
+
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20, 20, 20, 20);
-    layout->setSpacing(14);
-    layout->addLayout(form);
-    layout->addWidget(m_statusLbl);
-    layout->addLayout(btnRow);
-    layout->addSpacing(6);
-    layout->addWidget(historyLbl);
-    layout->addWidget(m_history);
+    layout->setContentsMargins(20, 20, 20, 16);
+    layout->setSpacing(12);
+    layout->addWidget(scroll, 1);
+    layout->addLayout(btnRow);        // pinned
 
     // ── Wiring ────────────────────────────────────────────────────────────
     connect(m_textEdit, &QLineEdit::textChanged,
@@ -123,6 +151,13 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
 
     // Initial pre-fill from persistent msg counter (starts at 1)
     m_msgIdEdit->setText(QString::number(m_cfg->currentMsgId()));
+
+    // Open at a size that fits the screen it is on (title bar + panel left
+    // out): the full form when there is room, scrolling when there is not.
+    if (QScreen *sc = parent ? parent->screen() : QGuiApplication::primaryScreen()) {
+        const QRect av = sc->availableGeometry();
+        resize(qMin(760, av.width() - 40), qMin(sizeHint().height(), av.height() - 60));
+    }
 
     onTextChanged(m_textEdit->text());
     refreshHistory();
