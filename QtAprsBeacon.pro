@@ -21,7 +21,8 @@ SOURCES += \
     TransportHub.cpp \
     IgateService.cpp
 
-HEADERS += \
+HEADERS += Theme.h \
+ \
     MainWindow.h \
     BeaconConfig.h \
     GpsClient.h \

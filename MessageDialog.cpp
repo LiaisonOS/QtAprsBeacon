@@ -5,6 +5,7 @@
 //           gloved fingers). Live ACK status via MessageTracker.
 //
 
+#include "Theme.h"
 #include "MessageDialog.h"
 #include <QScrollArea>
 #include <QScroller>
@@ -63,7 +64,7 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
 
     // Bigger label font for touch — inline QLabel in the form
     auto *fromLbl = new QLabel(m_cfg->ssid());
-    fromLbl->setStyleSheet("color: #ffa500; font-size: 15pt; font-weight: bold;");
+    fromLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 15pt; font-weight: bold;");
 
     auto *form = new QFormLayout();
     form->setSpacing(12);
@@ -78,10 +79,10 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
     m_sendBtn      = new QPushButton(tr("✉  SEND"));
     auto *closeBtn = new QPushButton(tr("Close"));
     const QString sendStyle =
-        "QPushButton { background: #ffa500; color: #000; font-weight: bold;"
+        "QPushButton { background: " + aprsTheme::accent() + "; color: #000; font-weight: bold;"
         "              border: none; border-radius: 6px; padding: 16px 32px;"
         "              font-size: 16pt; min-height: 40px; }"
-        "QPushButton:hover { background: #ffb733; }"
+        "QPushButton:hover { background: " + aprsTheme::accent() + "; }"
         "QPushButton:disabled { background: #444; color: #777; }";
     const QString closeStyle =
         "QPushButton { background: #333; color: white; border: none;"
@@ -102,7 +103,7 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
     m_history->setSelectionMode(QAbstractItemView::NoSelection);
 
     auto *historyLbl = new QLabel(tr("Recent sent (✓ = ACKed):"));
-    historyLbl->setStyleSheet("color: #ffa500; font-size: 12pt; font-weight: bold;");
+    historyLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 12pt; font-weight: bold;");
 
     // Form, status and history scroll; Close / Send stay pinned at the
     // bottom, so SEND is always reachable on a small or scaled screen.
@@ -124,7 +125,7 @@ MessageDialog::MessageDialog(BeaconConfig *cfg, TransportHub *tx,
         "QScrollArea { background: #1a1a1a; }"
         "QScrollBar:vertical { background: #1a1a1a; width: 16px; margin: 0; }"
         "QScrollBar::handle:vertical { background: #444; border-radius: 8px; min-height: 40px; }"
-        "QScrollBar::handle:vertical:hover { background: #ffa500; }"
+        "QScrollBar::handle:vertical:hover { background: " + aprsTheme::accent() + "; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }");
     scroll->setWidget(body);
@@ -167,7 +168,7 @@ void MessageDialog::onTextChanged(const QString &t)
 {
     m_countLbl->setText(QString("%1/67").arg(t.size()));
     m_countLbl->setStyleSheet(t.size() > 60
-        ? "color: #ffa500; font-size: 11pt;" : "color: #888; font-size: 11pt;");
+        ? "color: " + aprsTheme::accent() + "; font-size: 11pt;" : "color: #888; font-size: 11pt;");
 }
 
 void MessageDialog::onSendClicked()
@@ -191,7 +192,7 @@ void MessageDialog::onSendClicked()
     static const QRegularExpression rx("^[A-Z0-9]{2,7}(-\\d{1,2})?$");
     if (!rx.match(to).hasMatch() && to.size() > 9) {
         m_statusLbl->setText(tr("Callsign looks odd — sending anyway…"));
-        m_statusLbl->setStyleSheet("color: #ffa500; font-size: 13pt;");
+        m_statusLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 13pt;");
     }
 
     if (!m_tx->sendMessage(m_cfg->ssid(), to,
@@ -209,7 +210,7 @@ void MessageDialog::onSendClicked()
     m_statusLbl->setText(id.isEmpty()
         ? tr("Sent to %1 (no ACK expected — msg # blank)").arg(to)
         : tr("Sent to %1 (msg #%2) — waiting for ACK…").arg(to).arg(id));
-    m_statusLbl->setStyleSheet("color: #40cc60; font-size: 13pt;");
+    m_statusLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 13pt;");
 
     // Update persistent state
     m_cfg->setLastMsgTo(to);
@@ -231,7 +232,7 @@ void MessageDialog::onAckReceived(const QString &to, const QString &id)
     if (to == m_lastSentTo && id == m_lastSentId) {
         m_statusLbl->setText(tr("✓ ACKed by %1 (msg #%2)")
                                 .arg(to).arg(id));
-        m_statusLbl->setStyleSheet("color: #40cc60; font-size: 13pt; font-weight: bold;");
+        m_statusLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 13pt; font-weight: bold;");
     }
     refreshHistory();
 }
@@ -255,7 +256,7 @@ void MessageDialog::refreshHistory()
             .arg(ackNote);
         auto *item = new QListWidgetItem(line);
         if (m.acked)
-            item->setForeground(QColor("#40cc60"));
+            item->setForeground(QColor(aprsTheme::accent()));
         else
             item->setForeground(QColor("#e0e0e0"));
         m_history->addItem(item);

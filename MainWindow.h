@@ -31,7 +31,10 @@ class MainWindow : public QMainWindow
 {
     Q_OBJECT
 public:
-    explicit MainWindow(bool touch = false, QWidget *parent = nullptr);
+    explicit MainWindow(bool touch = false,
+                        const QString &kissHost = "127.0.0.1",
+                        quint16 kissPort = 8001,
+                        QWidget *parent = nullptr);
 
 private slots:
     void onStartStopClicked();

@@ -74,7 +74,7 @@ void KissTx::retryConnect()
 {
     if (m_sock->state() == QTcpSocket::ConnectedState) return;
     if (m_sock->state() != QTcpSocket::UnconnectedState) m_sock->abort();
-    m_sock->connectToHost("127.0.0.1", 8001);
+    m_sock->connectToHost(m_host, m_port);
 }
 
 void KissTx::onConnected()    { setStatus("KISS connected"); }

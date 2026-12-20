@@ -4,6 +4,7 @@
 // Purpose : MainWindow — implementation.
 //
 
+#include "Theme.h"
 #include "MainWindow.h"
 #include "CoordParser.h"
 #include "MessageDialog.h"
@@ -22,7 +23,8 @@
 #include <QScroller>
 #include <QScrollArea>
 
-MainWindow::MainWindow(bool touch, QWidget *parent)
+MainWindow::MainWindow(bool touch, const QString &kissHost,
+                       quint16 kissPort, QWidget *parent)
     : QMainWindow(parent)
     , m_touch(touch)
 {
@@ -36,7 +38,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     setStyleSheet(QString(
         "QMainWindow, QWidget { background: #121212; color: #e0e0e0; }"
         "QLabel { color: #e0e0e0; font-size: %1pt; }"
-        "QGroupBox { color: #ffa500; border: 1px solid #333; border-radius: 6px;"
+        "QGroupBox { color: " + aprsTheme::accent() + "; border: 1px solid #333; border-radius: 6px;"
         "            margin-top: 14px; padding-top: 14px; font-size: %1pt; "
         "            font-weight: bold; }"
         "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; }"
@@ -46,13 +48,13 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         "QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {"
         "    background: #161616; color: #555; border-color: #2a2a2a; }"
         "QComboBox QAbstractItemView { background: #1e1e1e; color: #e0e0e0;"
-        "                              selection-background-color: #ffa500;"
+        "                              selection-background-color: " + aprsTheme::accent() + ";"
         "                              selection-color: #000; }"
         "QRadioButton { color: #e0e0e0; font-size: %1pt; padding: 4px; }"
-        "QRadioButton:checked { color: #40cc60; font-weight: bold; }"
+        "QRadioButton:checked { color: " + aprsTheme::accent() + "; font-weight: bold; }"
         "QRadioButton::indicator { width: %4px; height: %4px; }"
-        "QRadioButton::indicator:checked { background: #40cc60; "
-        "                                   border: 2px solid #40cc60; "
+        "QRadioButton::indicator:checked { background: " + aprsTheme::accent() + "; "
+        "                                   border: 2px solid " + aprsTheme::accent() + "; "
         "                                   border-radius: %6px; }"
         "QRadioButton::indicator:unchecked { background: #1e1e1e; "
         "                                     border: 2px solid #555; "
@@ -60,10 +62,10 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         // Checkboxes need their own indicator styling or they render as a
         // near-black box on the black background (invisible until hovered).
         "QCheckBox { color: #e0e0e0; font-size: %1pt; padding: 4px; }"
-        "QCheckBox:checked { color: #40cc60; font-weight: bold; }"
+        "QCheckBox:checked { color: " + aprsTheme::accent() + "; font-weight: bold; }"
         "QCheckBox::indicator { width: %4px; height: %4px; }"
-        "QCheckBox::indicator:checked { background: #40cc60; "
-        "                               border: 2px solid #40cc60; border-radius: 3px; }"
+        "QCheckBox::indicator:checked { background: " + aprsTheme::accent() + "; "
+        "                               border: 2px solid " + aprsTheme::accent() + "; border-radius: 3px; }"
         "QCheckBox::indicator:unchecked { background: #1e1e1e; "
         "                                 border: 2px solid #888; border-radius: 3px; }"
         "QListWidget { background: #0d0d0d; color: #e0e0e0; border: 1px solid #333;"
@@ -77,6 +79,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     m_cfg        = new BeaconConfig(this);
     m_gps        = new GpsClient(this);
     m_rf         = new KissTx(this);
+    m_rf->setEndpoint(kissHost, kissPort);   // per-rig KISS port from the pool
     m_is         = new AprsIsClient(m_cfg, this);
     m_hub        = new TransportHub(m_cfg, m_rf, m_is, this);
     m_igate      = new IgateService(m_cfg, m_rf, m_is, this);
@@ -238,8 +241,8 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     // SEND treatment); desktop keeps it compact.
     if (m_touch) {
         m_manualSetBtn->setStyleSheet(
-            "QPushButton { background: #2a2a2a; color: #ffa500; font-weight: bold;"
-            "              border: 2px solid #ffa500; border-radius: 6px;"
+            "QPushButton { background: #2a2a2a; color: " + aprsTheme::accent() + "; font-weight: bold;"
+            "              border: 2px solid " + aprsTheme::accent() + "; border-radius: 6px;"
             "              padding: 10px 26px; font-size: 13pt; min-width: 90px; }"
             "QPushButton:hover:enabled { background: #3a3a3a; }"
             "QPushButton:disabled { color: #555; border-color: #333; }");
@@ -295,10 +298,10 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     // ── Start/Stop ────────────────────────────────────────────────────────
     m_startBtn = new QPushButton(tr("▶  START BEACONING"));
     m_startBtn->setStyleSheet(
-        "QPushButton { background: #ffa500; color: #000; font-weight: bold; "
+        "QPushButton { background: " + aprsTheme::accent() + "; color: #000; font-weight: bold; "
         "              border: none; border-radius: 6px; padding: 12px 26px; "
         "              font-size: 14pt; }"
-        "QPushButton:hover { background: #ffb733; }");
+        "QPushButton:hover { background: " + aprsTheme::accent() + "; }");
 
     // Desktop: Send Message button opens modal dialog.
     // Touch: no dialog button — the inline "Messages" panel below the
@@ -307,8 +310,8 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
     if (!m_touch) {
         msgBtn = new QPushButton(tr("✉  SEND MESSAGE"));
         msgBtn->setStyleSheet(
-            "QPushButton { background: #2a2a2a; color: #ffa500; font-weight: bold; "
-            "              border: 2px solid #ffa500; border-radius: 6px; "
+            "QPushButton { background: #2a2a2a; color: " + aprsTheme::accent() + "; font-weight: bold; "
+            "              border: 2px solid " + aprsTheme::accent() + "; border-radius: 6px; "
             "              padding: 12px 26px; font-size: 14pt; }"
             "QPushButton:hover { background: #3a3a3a; }");
         connect(msgBtn, &QPushButton::clicked, this, &MainWindow::onSendMessage);
@@ -335,7 +338,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
             "QTabBar::tab { background: #1e1e1e; color: #e0e0e0; padding: 10px 22px;"
             "               font-size: 13pt; border-top-left-radius: 6px;"
             "               border-top-right-radius: 6px; }"
-            "QTabBar::tab:selected { background: #ffa500; color: #000; font-weight: bold; }"
+            "QTabBar::tab:selected { background: " + aprsTheme::accent() + "; color: #000; font-weight: bold; }"
         );
 
         // ── Send tab ──────────────────────────────────────────────────────
@@ -361,10 +364,10 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
 
         m_msgSendBtn = new QPushButton(tr("✉ SEND"));
         m_msgSendBtn->setStyleSheet(
-            "QPushButton { background: #ffa500; color: #000; font-weight: bold;"
+            "QPushButton { background: " + aprsTheme::accent() + "; color: #000; font-weight: bold;"
             "              border: none; border-radius: 6px; padding: 12px 26px;"
             "              font-size: 14pt; min-height: 30px; min-width: 130px; }"
-            "QPushButton:hover { background: #ffb733; }");
+            "QPushButton:hover { background: " + aprsTheme::accent() + "; }");
 
         // ── One-line form: [To] [Text] [#] [SEND] ────────────────────────
         auto *row = new QHBoxLayout();
@@ -461,7 +464,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         // Top bar: title left, Lock + Close right.
         auto *topBar = new QHBoxLayout();
         auto *title = new QLabel(tr("QtAprsBeacon"));
-        title->setStyleSheet("color: #ffa500; font-size: 16pt; font-weight: bold;");
+        title->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 16pt; font-weight: bold;");
         topBar->addWidget(title);
         topBar->addStretch();
         if (lockBtn) {
@@ -482,7 +485,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         "QScrollArea { background: #121212; }"
         "QScrollBar:vertical { background: #1a1a1a; width: %1px; margin: 0; }"
         "QScrollBar::handle:vertical { background: #444; border-radius: %2px; min-height: 40px; }"
-        "QScrollBar::handle:vertical:hover { background: #ffa500; }"
+        "QScrollBar::handle:vertical:hover { background: " + aprsTheme::accent() + "; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }")
         .arg(sbw).arg(sbw / 2));
@@ -516,7 +519,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
             "QTabBar::tab { background: #1e1e1e; color: #e0e0e0; padding: 6px 16px; "
             "               border: 1px solid #333; border-bottom: none; "
             "               border-top-left-radius: 6px; border-top-right-radius: 6px; }"
-            "QTabBar::tab:selected { background: #ffa500; color: #000; font-weight: bold; }");
+            "QTabBar::tab:selected { background: " + aprsTheme::accent() + "; color: #000; font-weight: bold; }");
 
         auto *beaconTab = new QWidget();
         auto *bv = new QVBoxLayout(beaconTab);
@@ -543,7 +546,7 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         m_monitor->setReadOnly(true);
         m_monitor->setMaximumBlockCount(1000);   // cap memory; oldest lines drop
         m_monitor->setStyleSheet(
-            "QPlainTextEdit { background: #0d0d0d; color: #cfe8cf; "
+            "QPlainTextEdit { background: #0d0d0d; color: " + aprsTheme::accent() + "; "
             "                 border: 1px solid #333; border-radius: 6px; "
             "                 font-family: 'DejaVu Sans Mono', monospace; font-size: 9pt; }");
         auto *monHint = new QLabel(tr("Live traffic — TX (sent) · RX (heard) · GATE (relayed). Newest at bottom."));
@@ -587,9 +590,9 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         connect(sendMsg, &QAction::triggered, this, &MainWindow::onSendMessage);
         menuBar()->setStyleSheet(
             "QMenuBar { background: #1e1e1e; color: #e0e0e0; }"
-            "QMenuBar::item:selected { background: #ffa500; color: #000; }"
+            "QMenuBar::item:selected { background: " + aprsTheme::accent() + "; color: #000; }"
             "QMenu { background: #1e1e1e; color: #e0e0e0; border: 1px solid #333; }"
-            "QMenu::item:selected { background: #ffa500; color: #000; }");
+            "QMenu::item:selected { background: " + aprsTheme::accent() + "; color: #000; }");
     }
 
     // ── Wiring ────────────────────────────────────────────────────────────
@@ -666,10 +669,10 @@ MainWindow::MainWindow(bool touch, QWidget *parent)
         } else {
             m_startBtn->setText(tr("▶  START BEACONING"));
             m_startBtn->setStyleSheet(
-                "QPushButton { background: #ffa500; color: #000; font-weight: bold; "
+                "QPushButton { background: " + aprsTheme::accent() + "; color: #000; font-weight: bold; "
                 "              border: none; border-radius: 6px; padding: 12px 26px; "
                 "              font-size: 14pt; }"
-                "QPushButton:hover { background: #ffb733; }");
+                "QPushButton:hover { background: " + aprsTheme::accent() + "; }");
         }
         refreshLive();
     });
@@ -715,7 +718,7 @@ void MainWindow::refreshLive()
                 .arg(m_cfg->manualLat() >= 0 ? "N" : "S")
                 .arg(std::fabs(m_cfg->manualLon()), 0, 'f', 5)
                 .arg(m_cfg->manualLon() >= 0 ? "E" : "W"));
-            m_gpsLbl->setStyleSheet("color: #ffa500;");   // orange = operator-set
+            m_gpsLbl->setStyleSheet("color: " + aprsTheme::accent() + ";");   // orange = operator-set
         } else {
             m_gpsLbl->setText(tr("Manual: not set yet — enter coords above"));
             m_gpsLbl->setStyleSheet("color: #ff6060;");
@@ -728,7 +731,7 @@ void MainWindow::refreshLive()
             .arg(QString::number(m_gps->lat(), 'f', 5))
             .arg(QString::number(-m_gps->lon(), 'f', 5))   // display W as positive
             .arg(age));
-        m_gpsLbl->setStyleSheet("color: #40cc60;");
+        m_gpsLbl->setStyleSheet("color: " + aprsTheme::accent() + ";");
     } else {
         m_gpsLbl->setText(tr("GPS: %1 — waiting for fix").arg(m_gps->status()));
         m_gpsLbl->setStyleSheet("color: #ff6060;");
@@ -738,7 +741,7 @@ void MainWindow::refreshLive()
     // live in their config groups (hidden in touch mode, harmless to update).
     m_kissLbl->setText(tr("RF (KISS): %1").arg(m_rf->status()));
     m_kissLbl->setStyleSheet((m_cfg->rfEnabled() && m_rf->isConnected())
-        ? "color: #40cc60;" : "color: #ff6060;");
+        ? "color: " + aprsTheme::accent() + ";" : "color: #ff6060;");
     if (m_aprsisLbl) {
         if (!m_cfg->aprsisEnabled()) {
             m_aprsisLbl->setText(tr("APRS-IS: off"));
@@ -746,7 +749,7 @@ void MainWindow::refreshLive()
         } else {
             m_aprsisLbl->setText(tr("APRS-IS: %1").arg(m_is->status()));
             m_aprsisLbl->setStyleSheet(m_is->isConnected()
-                ? "color: #40cc60;" : "color: #ff6060;");
+                ? "color: " + aprsTheme::accent() + ";" : "color: #ff6060;");
         }
     }
     if (m_igateLbl) {
@@ -759,7 +762,7 @@ void MainWindow::refreshLive()
                 .arg(m_igate->gatedDown())
                 .arg(m_igate->heardLocalCount())
                 .arg(m_cfg->igateTxEnabled() ? QString() : tr("  (RX only)")));
-            m_igateLbl->setStyleSheet("color: #40cc60;");
+            m_igateLbl->setStyleSheet("color: " + aprsTheme::accent() + ";");
         }
     }
 
@@ -838,7 +841,7 @@ void MainWindow::onManualSetClicked()
         .arg(lat >= 0 ? "N" : "S")
         .arg(std::fabs(lon), 0, 'f', 5)
         .arg(lon >= 0 ? "E" : "W"));
-    m_manualParsedLbl->setStyleSheet("color: #40cc60; font-size: 9pt;");
+    m_manualParsedLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 9pt;");
     m_cfg->setManualPos(lat, lon);
     // Set is an unambiguous "use these coords" instruction — force the
     // app into Manual mode even if the operator forgot to click the
@@ -865,7 +868,7 @@ void MainWindow::onInlineTextChanged(const QString &t)
     if (!m_msgCount) return;
     m_msgCount->setText(QString("%1/67").arg(t.size()));
     m_msgCount->setStyleSheet(t.size() > 60
-        ? "color: #ffa500; font-size: 11pt;"
+        ? "color: " + aprsTheme::accent() + "; font-size: 11pt;"
         : "color: #888; font-size: 11pt;");
 }
 
@@ -893,7 +896,7 @@ void MainWindow::onInlineSendClicked()
     m_msgStatus->setText(id.isEmpty()
         ? tr("Sent to %1 (no ACK expected)").arg(to)
         : tr("Sent to %1  #%2 — waiting for ACK…").arg(to).arg(id));
-    m_msgStatus->setStyleSheet("color: #40cc60; font-size: 12pt;");
+    m_msgStatus->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 12pt;");
 
     m_cfg->setLastMsgTo(to);
     m_cfg->bumpMsgId();
@@ -927,7 +930,7 @@ void MainWindow::onTrackerChanged()
                     .arg(m.id.isEmpty() ? "-" : m.id)
                     .arg(m.text.left(28))
                     .arg(ackNote);
-        r.color = m.acked ? QColor("#40cc60") : QColor("#e0e0e0");
+        r.color = m.acked ? QColor(aprsTheme::accent()) : QColor("#e0e0e0");
         rows.append(r);
     }
     for (const RecvMessage &r : m_msgTracker->recentReceived(20)) {
@@ -938,7 +941,7 @@ void MainWindow::onTrackerChanged()
                     .arg(r.from)
                     .arg(r.id.isEmpty() ? "-" : r.id)
                     .arg(r.text.left(40));
-        row.color = QColor("#ffb050");   // orange = inbound message
+        row.color = QColor(aprsTheme::accent());   // orange = inbound message
         rows.append(row);
     }
     // Sort by timestamp descending (newest first)
@@ -961,7 +964,7 @@ void MainWindow::onAckReceived(const QString &to, const QString &id)
     if (to == m_lastMsgSentTo && id == m_lastMsgSentId) {
         m_msgStatus->setText(tr("✓ ACKed by %1  #%2").arg(to).arg(id));
         m_msgStatus->setStyleSheet(
-            "color: #40cc60; font-size: 12pt; font-weight: bold;");
+            "color: " + aprsTheme::accent() + "; font-size: 12pt; font-weight: bold;");
     }
 }
 
