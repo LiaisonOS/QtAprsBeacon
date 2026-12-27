@@ -5,6 +5,10 @@
 //
 
 #include "Theme.h"
+#include <QStandardPaths>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "MainWindow.h"
 #include "CoordParser.h"
 #include "MessageDialog.h"
@@ -800,6 +804,26 @@ void MainWindow::appendMonitor(const QString &line)
         QDateTime::currentDateTime().toString("HH:mm:ss ") + line);
 }
 
+// The operator's own position from the LiaisonOS profile
+// (~/.config/liaisonos/user.json: "latitude" / "longitude"). False if the
+// profile holds none.
+static bool profilePosition(double &lat, double &lon)
+{
+    QFile f(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+            + "/liaisonos/user.json");
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    auto num = [&o](const char *key, double &out) {
+        const QJsonValue v = o.value(key);
+        bool ok = false;
+        out = v.isString() ? v.toString().trimmed().toDouble(&ok) : (ok = v.isDouble(), v.toDouble());
+        return ok;
+    };
+    if (!num("latitude", lat) || !num("longitude", lon)) return false;
+    if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) return false;
+    return !(lat == 0.0 && lon == 0.0);          // 0,0 = never set
+}
+
 void MainWindow::onPosModeToggled()
 {
     bool manual = m_posManualBtn->isChecked();
@@ -823,6 +847,26 @@ void MainWindow::onPosModeToggled()
             .arg(QString::number(m_gps->lon(), 'f', 5)));
         m_manualParsedLbl->setText(tr("Filled from last GPS fix — click Set to save it"));
         m_manualParsedLbl->setStyleSheet("color: #888; font-size: 9pt;");
+    }
+    // No GPS fix to offer and nothing typed yet: take the position already in
+    // the operator's profile, and USE it - no copying, no pasting, no extra
+    // click. It can still be changed by typing another one and pressing Set.
+    else if (manual && m_manualEdit->text().trimmed().isEmpty()) {
+        double lat = 0.0, lon = 0.0;
+        if (profilePosition(lat, lon)) {
+            m_manualEdit->setText(QString("%1, %2")
+                .arg(QString::number(lat, 'f', 5))
+                .arg(QString::number(lon, 'f', 5)));
+            m_cfg->setManualPos(lat, lon);
+            m_engine->setManualPosition(lat, lon);
+            m_manualParsedLbl->setText(tr("Taken from your profile position: %1° %2, %3° %4")
+                .arg(std::fabs(lat), 0, 'f', 5).arg(lat >= 0 ? "N" : "S")
+                .arg(std::fabs(lon), 0, 'f', 5).arg(lon >= 0 ? "E" : "W"));
+            m_manualParsedLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 9pt;");
+        } else {
+            m_manualParsedLbl->setText(tr("No position in your profile yet — type one and click Set"));
+            m_manualParsedLbl->setStyleSheet("color: #888; font-size: 9pt;");
+        }
     }
     refreshLive();
 }
