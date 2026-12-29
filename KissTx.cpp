@@ -55,6 +55,21 @@ KissTx::KissTx(QObject *parent) : QObject(parent)
     connect(m_retryTimer, &QTimer::timeout, this, &KissTx::retryConnect);
     m_retryTimer->start();
 
+    // The first connection is made AFTER the owner has had the chance to say
+    // which TNC this is (setEndpoint). Connecting here, at once, dialled the
+    // default 127.0.0.1:8001 first - and when another radio's Direwolf was
+    // listening there, the beacons were transmitted on THAT radio.
+    QTimer::singleShot(0, this, &KissTx::retryConnect);
+}
+
+void KissTx::setEndpoint(const QString &host, quint16 port)
+{
+    if (host == m_host && port == m_port) return;
+    m_host = host; m_port = port;
+    // Never stay on, or keep dialling, the previous TNC: drop it and go to
+    // the one named now.
+    m_sock->abort();
+    m_rxBuf.clear();
     retryConnect();
 }
 

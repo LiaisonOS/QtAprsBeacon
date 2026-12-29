@@ -56,8 +56,7 @@ public:
 
     // Direwolf KISS-over-TCP endpoint (default 127.0.0.1:8001). The rig pool
     // sets a per-rig port so Beacon can run alongside Mesh25 on another rig.
-    void setEndpoint(const QString &host, quint16 port)
-        { m_host = host; m_port = port; }
+    void setEndpoint(const QString &host, quint16 port);
 
 signals:
     void statusChanged(const QString &msg);
