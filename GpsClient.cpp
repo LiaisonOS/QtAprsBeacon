@@ -45,6 +45,21 @@ void GpsClient::retryConnect()
 
 void GpsClient::onConnected()
 {
+    // gpsd keeps running when the receiver is unplugged or hangs: it just
+    // stops reporting. A fix older than 10 s is then NOT a fix - the last
+    // position must not be re-sent as current at every beacon.
+    if (!m_staleTimer) {
+        m_staleTimer = new QTimer(this);
+        m_staleTimer->setInterval(2000);
+        connect(m_staleTimer, &QTimer::timeout, this, [this]() {
+            if (m_hasFix && QDateTime::currentMSecsSinceEpoch() - m_lastFixMs > 10000) {
+                m_hasFix = false;
+                setStatus("GPS data stopped — no fix");
+                emit positionUpdate(m_lat, m_lon, false);
+            }
+        });
+        m_staleTimer->start();
+    }
     setStatus("gpsd connected — waiting for fix");
     // Ask gpsd to stream JSON TPV updates
     m_sock->write("?WATCH={\"enable\":true,\"json\":true}\n");

@@ -4,6 +4,9 @@
 // Purpose : BeaconConfig — implementation.
 //
 
+#include <QJsonParseError>
+#include <QProcess>
+#include <QSaveFile>
 #include "BeaconConfig.h"
 #include <QStandardPaths>
 #include <QDir>
@@ -52,7 +55,24 @@ void BeaconConfig::load()
         if (!call.isEmpty()) m_ssid = call + "-2";
         return;
     }
-    auto o = QJsonDocument::fromJson(f.readAll()).object();
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+        // The settings file is there but cannot be read (a save cut short by a
+        // power loss). It is NOT taken for "all defaults": the callsign comes
+        // from the LiaisonOS profile again, and the operator is told - on the
+        // touch layout the callsign box is hidden, and the station could have
+        // beaconed as N0CALL-2 unnoticed.
+        QString call = readUserCallsign();
+        if (!call.isEmpty()) m_ssid = call + "-2";
+        QProcess::startDetached("notify-send", {"-u", "critical", "-i", "dialog-warning",
+            "LiaisonOS APRS Beacon",
+            "The APRS Beacon settings file could not be read (" + perr.errorString() + "). "
+            "Default settings are in use" + (call.isEmpty() ? QString(".") : " with callsign " + m_ssid + ".")
+            + " Check the callsign, passcode and position before starting."});
+        return;
+    }
+    auto o = doc.object();
     if (o.contains("ssid"))       m_ssid       = o.value("ssid").toString();
     if (o.contains("digi_path"))  m_digiPath   = o.value("digi_path").toString();
     if (o.contains("comment"))    m_comment    = o.value("comment").toString();
@@ -134,9 +154,12 @@ void BeaconConfig::save() const
     o["igate_tx_enabled"]    = m_igateTxEnabled;
     o["igate_heard_minutes"] = m_igateHeardMinutes;
     o["igate_path_to_rf"]    = m_igatePathToRf;
-    QFile f(m_path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+    // Whole file or nothing: written beside and swapped in. (Written in place,
+    // a power loss in mid-write left an empty file - and all settings gone.)
+    QSaveFile f(m_path);
+    if (!f.open(QIODevice::WriteOnly)) { qWarning("APRS Beacon settings NOT saved: %s", qPrintable(f.errorString())); return; }
     f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+    if (!f.commit()) qWarning("APRS Beacon settings NOT saved: %s", qPrintable(f.errorString()));
 }
 
 void BeaconConfig::setSsid(const QString &s)

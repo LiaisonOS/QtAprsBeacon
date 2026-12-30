@@ -37,6 +37,11 @@ bool AprsIsClient::isConnected() const
     return m_sock->state() == QTcpSocket::ConnectedState;
 }
 
+bool AprsIsClient::canSend() const
+{
+    return m_sock->state() == QTcpSocket::ConnectedState && m_loggedIn;
+}
+
 void AprsIsClient::setStatus(const QString &s)
 {
     if (m_status == s) return;
@@ -52,6 +57,15 @@ void AprsIsClient::tick()
         return;
     }
     if (m_sock->state() == QTcpSocket::ConnectedState) {
+        // A server that has said NOTHING for 90 s is gone (hotspot lost, router
+        // rebooted) even though the connection still looks open: drop it and
+        // connect again. It used to stay "connected" for many minutes.
+        if (m_lastRx.isValid() && m_lastRx.secsTo(QDateTime::currentDateTime()) >= 90) {
+            m_sock->abort();
+            m_loggedIn = false;
+            setStatus("APRS-IS: no answer from the server for 90 s — reconnecting");
+            return;
+        }
         // Idle keepalive so the server doesn't drop a quiet TX-only login.
         if (m_lastTx.isValid() && m_lastTx.secsTo(QDateTime::currentDateTime()) >= KEEPALIVE_SEC)
             writeLine("# keepalive");
@@ -90,6 +104,7 @@ void AprsIsClient::reconnect()
 void AprsIsClient::onConnected()
 {
     m_loggedIn = false;
+    m_lastRx = QDateTime::currentDateTime();
     setStatus(QString("APRS-IS: connected to %1 — logging in").arg(m_connServer));
     sendLogin();
 }
@@ -121,7 +136,7 @@ void AprsIsClient::sendLogin()
 bool AprsIsClient::writeLine(const QString &line)
 {
     if (m_sock->state() != QTcpSocket::ConnectedState) return false;
-    QByteArray wire = line.toLatin1();
+    QByteArray wire = AprsFormat::textToWire(line);
     wire.append('\r');
     wire.append('\n');
     if (m_sock->write(wire) <= 0) return false;
@@ -133,6 +148,7 @@ bool AprsIsClient::writeLine(const QString &line)
 void AprsIsClient::onReadyRead()
 {
     m_rxBuf.append(m_sock->readAll());
+    m_lastRx = QDateTime::currentDateTime();
     // APRS-IS is line-oriented, CRLF-terminated.
     int nl;
     while ((nl = m_rxBuf.indexOf('\n')) >= 0) {
@@ -140,7 +156,7 @@ void AprsIsClient::onReadyRead()
         m_rxBuf.remove(0, nl + 1);
         if (raw.endsWith('\r')) raw.chop(1);
         if (raw.isEmpty()) continue;
-        processLine(QString::fromLatin1(raw));
+        processLine(AprsFormat::textFromWire(raw));
     }
     // Guard against an unbounded buffer if a peer never sends a newline.
     if (m_rxBuf.size() > 8192) m_rxBuf.clear();
@@ -176,7 +192,9 @@ bool AprsIsClient::sendPositionBeacon(double lat, double lon,
                                       QChar symTable, QChar symCode,
                                       const QString &comment)
 {
-    if (!m_cfg->aprsisEnabled() || m_sock->state() != QTcpSocket::ConnectedState)
+    // Only once the server VERIFIED the login: with a wrong passcode it takes
+    // the line and throws it away, and the packet was counted as sent.
+    if (!m_cfg->aprsisEnabled() || !canSend())
         return false;
     const QString info = AprsFormat::positionInfo(lat, lon, symTable, symCode, comment);
     return writeLine(AprsFormat::buildTnc2(ssidCall, "APRS", "TCPIP*", info));
@@ -188,7 +206,9 @@ bool AprsIsClient::sendMessage(const QString &fromSsidCall,
                                const QString &text,
                                const QString &msgNo)
 {
-    if (!m_cfg->aprsisEnabled() || m_sock->state() != QTcpSocket::ConnectedState)
+    // Only once the server VERIFIED the login: with a wrong passcode it takes
+    // the line and throws it away, and the packet was counted as sent.
+    if (!m_cfg->aprsisEnabled() || !canSend())
         return false;
     const QString info = AprsFormat::messageInfo(toCall, text, msgNo);
     return writeLine(AprsFormat::buildTnc2(fromSsidCall, "APRS", "TCPIP*", info));
@@ -196,5 +216,6 @@ bool AprsIsClient::sendMessage(const QString &fromSsidCall,
 
 bool AprsIsClient::sendRaw(const QString &tnc2Line)
 {
+    if (!canSend()) return false;
     return writeLine(tnc2Line);
 }

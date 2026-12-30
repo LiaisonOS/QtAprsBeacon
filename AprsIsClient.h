@@ -45,6 +45,8 @@ public:
     bool sendRaw(const QString &tnc2Line);
 
     bool    isConnected() const;
+    // Connected AND the server accepted our login: only then does it keep what we send.
+    bool    canSend() const;
     bool    isLoggedIn() const { return m_loggedIn; }
     QString status() const { return m_status; }
 
@@ -86,6 +88,7 @@ private:
     QByteArray    m_rxBuf;
     bool          m_loggedIn = false;
     QDateTime     m_lastTx;
+    QDateTime     m_lastRx;           // last line from the server (it sends one at least every 20-30 s)
     QString       m_connServer;       // host/port we actually connected to,
     int           m_connPort = 0;     // so reconfigure() knows when to reconnect
 };

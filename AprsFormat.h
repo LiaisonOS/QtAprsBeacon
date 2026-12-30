@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QChar>
@@ -53,6 +54,12 @@ bool pathContainsAny(const QString &path, const QStringList &tokens);
 
 // True if info is a third-party payload (starts with '}') — never i-gated.
 bool isThirdParty(const QString &info);
+
+// Text as it goes on the air (UTF-8) and as it comes back (UTF-8, else Latin-1).
+QByteArray textToWire(const QString &text);
+QString    textFromWire(const QByteArray &bytes);
+// May this callsign-SSID be used as THIS station's address? `why` says why not.
+bool callsignOk(const QString &callSsid, QString *why = nullptr);
 
 // If info is an APRS message (":ADDRESSEE:..."), return the trimmed 9-char
 // addressee (e.g. "VE2ABC-1"); otherwise return an empty string.

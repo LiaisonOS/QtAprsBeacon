@@ -189,10 +189,14 @@ void MessageDialog::onSendClicked()
         m_textEdit->setFocus();
         return;
     }
-    static const QRegularExpression rx("^[A-Z0-9]{2,7}(-\\d{1,2})?$");
-    if (!rx.match(to).hasMatch() && to.size() > 9) {
-        m_statusLbl->setText(tr("Callsign looks odd — sending anyway…"));
-        m_statusLbl->setStyleSheet("color: " + aprsTheme::accent() + "; font-size: 13pt;");
+    // The address field on the air holds 9 characters. A longer one was cut
+    // in silence and the message went to somebody else's address.
+    static const QRegularExpression rx("^[A-Z0-9-]{1,9}$");
+    if (!rx.match(to).hasMatch()) {
+        m_statusLbl->setText(tr("NOT sent: the recipient must be 1 to 9 letters, digits or dash."));
+        m_statusLbl->setStyleSheet("color: #ff6060; font-size: 13pt;");
+        m_toEdit->setFocus();
+        return;
     }
 
     if (!m_tx->sendMessage(m_cfg->ssid(), to,
@@ -260,5 +264,12 @@ void MessageDialog::refreshHistory()
         else
             item->setForeground(QColor("#e0e0e0"));
         m_history->addItem(item);
+    }
+    for (const RecvMessage &r : m_tracker->recentReceived(10)) {
+        auto *item = new QListWidgetItem(QString("↓ %1  ← %2  #%3  \"%4\"")
+            .arg(r.at.toString("HH:mm:ss")).arg(r.from)
+            .arg(r.id.isEmpty() ? "-" : r.id).arg(r.text));
+        item->setForeground(QColor(aprsTheme::accent()));
+        m_history->insertItem(0, item);
     }
 }

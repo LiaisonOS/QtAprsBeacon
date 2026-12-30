@@ -45,6 +45,7 @@ private:
 
     QTcpSocket *m_sock;
     QTimer     *m_retryTimer;
+    QTimer     *m_staleTimer = nullptr;   // a fix nobody refreshes is not a fix
 
     bool    m_hasFix = false;
     double  m_lat = 0.0;

@@ -72,7 +72,7 @@ void IgateService::onRfPacket(const QString &src, const QString &dest,
     }
 
     if (!m_cfg->igateEnabled()) return;
-    if (!m_is->isConnected())   return;
+    if (!m_is->canSend())       return;      // connected AND verified: else the server drops it
     if (src.compare(myCall(), Qt::CaseInsensitive) == 0) return;  // not our own
     if (AprsFormat::isThirdParty(info)) return;                   // no 3rd-party
     // Honour gating exclusions.
@@ -83,7 +83,15 @@ void IgateService::onRfPacket(const QString &src, const QString &dest,
     // Build the qAR-forwarded line: SRC>DEST,<heard-path>,qAR,MYCALL:info
     QString gpath = "qAR," + myCall();
     if (!path.isEmpty()) gpath = path + "," + gpath;
-    const QString line = AprsFormat::buildTnc2(src, dest, gpath, info);
+    // What goes to the internet is ONE line. A line break inside the heard
+    // text would start a second line there - a packet under any callsign,
+    // sent with OUR login. The text is cut at the first line break.
+    QString safe = info;
+    for (int i = 0; i < safe.size(); ++i)
+        if (safe.at(i) == '\r' || safe.at(i) == '\n') { safe.truncate(i); break; }
+    safe.remove(QChar(0));
+    if (safe.isEmpty()) return;
+    const QString line = AprsFormat::buildTnc2(src, dest, gpath, safe);
     if (m_is->sendRaw(line)) {
         ++m_gatedUp;
         emit logged("GATE RF->IS  " + line);
@@ -95,8 +103,12 @@ void IgateService::onRfPacket(const QString &src, const QString &dest,
 void IgateService::onIsPacket(const QString &src, const QString &dest,
                               const QString &path, const QString &info)
 {
-    Q_UNUSED(path);
     if (!m_cfg->igateEnabled() || !m_cfg->igateTxEnabled()) return;
+    // Packets marked not to be gated to RF are held back.
+    if (AprsFormat::pathContainsAny(path, {"TCPXX", "NOGATE", "RFONLY"})) return;
+    // A sender who is himself heard here on RF needs no gate: his message is
+    // already on the air locally.
+    if (heardOnRf(src)) return;
 
     // Only messages/ACKs are eligible for gating to RF.
     const QString addressee = AprsFormat::messageAddressee(info);

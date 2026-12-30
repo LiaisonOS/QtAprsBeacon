@@ -4,6 +4,7 @@
 // Purpose : MessageTracker — implementation.
 //
 
+#include "AprsFormat.h"
 #include "MessageTracker.h"
 #include <QRegularExpression>
 
@@ -28,7 +29,11 @@ bool MessageTracker::parseMessageForUs(const QString &info,
     // our SSID (also padded to 9). We DO NOT accept ack payloads here
     // — those are filtered by the caller before this is reached.
     static const QRegularExpression rx(
-        R"(^:([A-Z0-9\- ]{9}):([^{]*)(?:\{([A-Za-z0-9]{1,5}))?$)");
+        R"(^:([A-Z0-9\- ]{9}):([^{]*)(?:\{([A-Za-z0-9]{1,5})(?:\}[A-Za-z0-9]{0,2})?)?\s*$)");
+    // (after the message number some programs add a closing brace and up to
+    // two reply-ack characters - {AB} or {AB}CD - and a carriage return may
+    // end the line: all accepted now. Requiring the text to end right after
+    // the number dropped those messages without a trace.)
     auto m = rx.match(info);
     if (!m.hasMatch()) return false;
     QString addr = m.captured(1).trimmed();
@@ -77,10 +82,21 @@ bool MessageTracker::parseAckPayload(const QString &info,
     return true;
 }
 
-void MessageTracker::onFrameReceived(const QString &src, const QString &dest,
-                                     const QString &info)
+void MessageTracker::onFrameReceived(const QString &srcIn, const QString &dest,
+                                     const QString &infoIn)
 {
     (void) dest;
+    // A reply or an ACK relayed by an i-gate comes wrapped as a third-party
+    // packet:  }SENDER>DEST,path:the real text . The real sender and text are
+    // inside - without unwrapping, a message to an internet station stayed on
+    // "waiting" for ever.
+    QString src = srcIn, info = infoIn;
+    if (info.startsWith('}')) {
+        QString s2, d2, p2, i2;
+        if (AprsFormat::parseTnc2(info.mid(1), &s2, &d2, &p2, &i2) && !s2.isEmpty() && !i2.isEmpty()) {
+            src = s2; info = i2;
+        }
+    }
 
     // ── ACK for one of our sent messages? ─────────────────────────────
     QString ackTo, ackId;
@@ -104,6 +120,16 @@ void MessageTracker::onFrameReceived(const QString &src, const QString &dest,
     // ── Plain APRS message addressed to us? ───────────────────────────
     QString text, msgid;
     if (parseMessageForUs(info, &text, &msgid)) {
+        const QString from = src.trimmed().toUpper();
+        // A numbered message is ACKNOWLEDGED - every time it arrives, so the
+        // sender stops retrying - and shown ONCE (digipeated copies, or RF and
+        // internet both on, used to fill several rows).
+        if (!msgid.isEmpty()) {
+            m_tx->sendMessage(m_cfg->ssid(), from, m_cfg->digiPath(), "ack" + msgid, QString());
+            for (const RecvMessage &old : m_recv)
+                if (old.from == from && old.id == msgid && old.at.secsTo(QDateTime::currentDateTime()) < 3600)
+                    return;
+        }
         RecvMessage r;
         r.from = src.trimmed().toUpper();
         r.id   = msgid;

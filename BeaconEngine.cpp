@@ -22,6 +22,41 @@ BeaconEngine::BeaconEngine(BeaconConfig *cfg, GpsClient *gps, TransportHub *tx,
     // station on the map. Distance triggers still fire independently.
     m_intervalTimer = new QTimer(this);
     connect(m_intervalTimer, &QTimer::timeout, this, &BeaconEngine::onIntervalTick);
+
+    // A FIRST beacon that could not go out (modem and APRS-IS both down at
+    // Start) is tried again every 15 s until one goes - it used to wait for
+    // the interval timer, or for ever with the interval off.
+    m_retryTimer = new QTimer(this);
+    m_retryTimer->setInterval(15000);
+    connect(m_retryTimer, &QTimer::timeout, this, [this]() {
+        if (!m_running || m_haveLast) { m_retryTimer->stop(); return; }
+        if (m_cfg->positionMode() == BeaconConfig::PosMode::Manual) beaconManualNow();
+        else if (m_gps->hasFix()) { if (sendNow(m_gps->lat(), m_gps->lon())) m_retryTimer->stop(); }
+    });
+}
+
+bool BeaconEngine::sendNow(double lat, double lon)
+{
+    if (!m_tx->sendPositionBeacon(lat, lon, m_cfg->ssid(), m_cfg->digiPath(),
+                                  m_cfg->symbolTable(), m_cfg->symbolCode(), m_cfg->comment()))
+        return false;
+    m_lastLat = lat; m_lastLon = lon;
+    m_haveLast = true;
+    m_lastBeaconMs = QDateTime::currentMSecsSinceEpoch();
+    ++m_beaconCount;
+    emit beaconFired();
+    return true;
+}
+
+void BeaconEngine::beaconManualNow()
+{
+    emit distanceChanged();
+    if (!m_running || !m_cfg->haveManualPos()) return;
+    if (sendNow(m_cfg->manualLat(), m_cfg->manualLon())) {
+        if (m_retryTimer) m_retryTimer->stop();
+    } else if (m_retryTimer && !m_retryTimer->isActive()) {
+        m_retryTimer->start();
+    }
 }
 
 void BeaconEngine::start()
@@ -35,9 +70,11 @@ void BeaconEngine::start()
     // establishes the reference point for distance-triggered logic and
     // announces our position to the net immediately.
     if (m_cfg->positionMode() == BeaconConfig::PosMode::Manual) {
-        if (m_cfg->haveManualPos()) {
-            setManualPosition(m_cfg->manualLat(), m_cfg->manualLon());
-        }
+        // Start ALWAYS announces a fixed station. (It went through the
+        // distance test against the last beacon - 0 m after Stop - and
+        // nothing was sent.)
+        m_haveLast = false;
+        beaconManualNow();
     } else if (m_gps->hasFix()) {
         if (m_tx->sendPositionBeacon(m_gps->lat(), m_gps->lon(),
                                      m_cfg->ssid(), m_cfg->digiPath(),
@@ -61,6 +98,7 @@ void BeaconEngine::stop()
     if (!m_running) return;
     m_running = false;
     if (m_intervalTimer) m_intervalTimer->stop();
+    if (m_retryTimer) m_retryTimer->stop();
     emit runningChanged(false);
     // No final "leaving the air" beacon — APRS convention doesn't require it.
     // Deliberately keep m_lastLat/m_lastLon so the "since" display remains
@@ -104,6 +142,9 @@ void BeaconEngine::onPosition(double lat, double lon, bool hasFix)
 
     double d = haversineM(m_lastLat, m_lastLon, lat, lon);
     if (d < m_cfg->minDistanceM()) return;
+    // ...and never more often than every 30 s: at road speed the distance is
+    // crossed every 2 to 4 seconds, which kept the transmitter keyed.
+    if (QDateTime::currentMSecsSinceEpoch() - m_lastBeaconMs < qint64(kMinMoveBeaconSec) * 1000) return;
 
     // Distance threshold crossed → fire
     if (m_tx->sendPositionBeacon(lat, lon,

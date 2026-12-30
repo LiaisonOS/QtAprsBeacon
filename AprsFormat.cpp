@@ -4,6 +4,8 @@
 // Purpose : AprsFormat — implementation.
 //
 
+#include <QStringDecoder>
+#include <QByteArray>
 #include "AprsFormat.h"
 #include <cmath>
 
@@ -19,10 +21,14 @@ QString positionInfo(double lat, double lon,
     bool east  = lon >= 0.0;
     double aLat = std::fabs(lat);
     double aLon = std::fabs(lon);
-    int  latDeg = static_cast<int>(aLat);
-    int  lonDeg = static_cast<int>(aLon);
-    double latMin = (aLat - latDeg) * 60.0;
-    double lonMin = (aLon - lonDeg) * 60.0;
+    // Rounded to a hundredth of a minute FIRST, then split: splitting first
+    // printed "60.00" minutes for a position within 0.005' of a full degree.
+    const qint64 latHund = qRound64(aLat * 6000.0);         // hundredths of a minute
+    const qint64 lonHund = qRound64(aLon * 6000.0);
+    int  latDeg = static_cast<int>(latHund / 6000);
+    int  lonDeg = static_cast<int>(lonHund / 6000);
+    double latMin = (latHund % 6000) / 100.0;
+    double lonMin = (lonHund % 6000) / 100.0;
 
     return QString("!%1%2%3%4%5%6%7%8%9")
         .arg(latDeg,   2, 10, QLatin1Char('0'))
@@ -120,6 +126,50 @@ QString messageAddressee(const QString &info)
     if (info.size() < 11) return QString();
     if (info.at(0) != ':' || info.at(10) != ':') return QString();
     return info.mid(1, 9).trimmed();
+}
+
+} // namespace AprsFormat
+
+// ---- text on the air --------------------------------------------------------
+namespace AprsFormat {
+
+QByteArray textToWire(const QString &text)
+{
+    // Modern APRS programs send and expect UTF-8. (Latin-1 was used here, so an
+    // accent sent from this station showed as a broken character elsewhere.)
+    return text.toUtf8();
+}
+
+QString textFromWire(const QByteArray &bytes)
+{
+    // UTF-8 when the bytes are valid UTF-8, else Latin-1 (older trackers).
+    QStringDecoder dec(QStringDecoder::Utf8);
+    const QString s = dec(bytes);
+    if (!dec.hasError() && !s.contains(QChar(QChar::ReplacementCharacter))) return s;
+    return QString::fromLatin1(bytes);
+}
+
+bool callsignOk(const QString &callSsid, QString *why)
+{
+    // What goes on the air as THIS station's address: 1-6 letters or digits,
+    // an optional SSID 0-15, and never the placeholder. Anything else used to
+    // be cut, padded or clamped in silence.
+    const QString c = callSsid.trimmed().toUpper();
+    auto no = [&](const QString &w) { if (why) *why = w; return false; };
+    if (c.isEmpty()) return no(QStringLiteral("the callsign is empty"));
+    const QString base = c.section('-', 0, 0);
+    const QString ssid = c.contains('-') ? c.section('-', 1) : QString();
+    if (base.isEmpty() || base.size() > 6) return no(QStringLiteral("the callsign must be 1 to 6 characters (before the SSID)"));
+    for (const QChar ch : base)
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')))
+            return no(QStringLiteral("the callsign may hold letters and digits only"));
+    if (base == QLatin1String("N0CALL") || base == QLatin1String("NOCALL"))
+        return no(QStringLiteral("the callsign is still the placeholder N0CALL"));
+    if (!ssid.isEmpty()) {
+        bool ok = false; const int n = ssid.toInt(&ok);
+        if (!ok || n < 0 || n > 15) return no(QStringLiteral("the SSID must be a number from 0 to 15"));
+    }
+    return true;
 }
 
 } // namespace AprsFormat

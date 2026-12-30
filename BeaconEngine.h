@@ -63,6 +63,17 @@ private:
     TransportHub  *m_tx;
 
     QTimer *m_intervalTimer = nullptr;   // periodic beacon (fixed-station keepalive)
+    QTimer *m_retryTimer    = nullptr;   // a first beacon that could not be sent is tried again
+    bool    sendNow(double lat, double lon);   // one beacon, counted when it went out
+
+public:
+    // A fixed position, sent NOW whatever the distance from the last beacon
+    // (Start, or switching to the saved fixed position while running).
+    void beaconManualNow();
+    // Least time between two beacons triggered by distance: a moving station
+    // must not key the transmitter every few seconds.
+    static constexpr int kMinMoveBeaconSec = 30;
+private:
 
     bool    m_running = false;
     bool    m_haveLast = false;

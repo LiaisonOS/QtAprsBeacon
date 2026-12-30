@@ -93,7 +93,13 @@ void KissTx::retryConnect()
 }
 
 void KissTx::onConnected()    { setStatus("KISS connected"); }
-void KissTx::onDisconnected() { setStatus("KISS disconnected — will retry"); }
+void KissTx::onDisconnected()
+{
+    // What was half received belongs to the link that just ended: kept, its
+    // left-over frame marker shifted the pairing and RF receive went deaf.
+    m_rxBuf.clear();
+    setStatus("KISS disconnected — will retry");
+}
 void KissTx::onSocketError()  { setStatus(QString("KISS: %1").arg(m_sock->errorString())); }
 
 QByteArray KissTx::encodeCall(const QString &callSsid, bool lastAddr,
@@ -144,7 +150,10 @@ QByteArray KissTx::buildUiFrame(const QString &srcSsid,
     frame.append(encodeCall(srcSsid, digis.isEmpty()));
     for (int i = 0; i < digis.size(); ++i) {
         bool last = (i == digis.size() - 1);
-        frame.append(encodeCall(digis[i], last));
+        // 0x60: the "has been repeated" bit is CLEAR on a path we send. With
+        // it set (the old 0xE0) every digipeater took the hop as already
+        // used, and our packets were never repeated.
+        frame.append(encodeCall(digis[i], last, 0x60));
     }
     // Control + PID
     frame.append(static_cast<char>(0x03));  // UI
@@ -161,7 +170,7 @@ QByteArray KissTx::buildUiFrame(double lat, double lon,
                                 const QString &comment)
 {
     QString info = AprsFormat::positionInfo(lat, lon, symTable, symCode, comment);
-    return buildUiFrame(srcSsid, digiPath, info.toLatin1());
+    return buildUiFrame(srcSsid, digiPath, AprsFormat::textToWire(info));
 }
 
 QByteArray KissTx::kissWrap(const QByteArray &ax25)
@@ -215,12 +224,19 @@ bool KissTx::sendInfo(const QString &fromSsidCall,
                       const QString &digiPath,
                       const QString &info)
 {
+    {
+        QString why;
+        if (!AprsFormat::callsignOk(fromSsidCall, &why)) {
+            setStatus("NOT sent: " + why + " — set your callsign first");
+            return false;
+        }
+    }
     if (!isConnected()) {
         setStatus("KISS not connected — packet skipped");
         retryConnect();
         return false;
     }
-    QByteArray ax25 = buildUiFrame(fromSsidCall, digiPath, info.toLatin1());
+    QByteArray ax25 = buildUiFrame(fromSsidCall, digiPath, AprsFormat::textToWire(info));
     QByteArray wire = kissWrap(ax25);
     qint64 n = m_sock->write(wire);
     if (n <= 0) {
@@ -258,9 +274,12 @@ bool KissTx::tryExtractFrame()
         if (s > 0) m_rxBuf.remove(0, s);
         return false;
     }
-    // Extract [FEND ... FEND]. Body is between the two FENDs.
+    // Extract [FEND ... FEND]. Body is between the two FENDs. The CLOSING
+    // marker is left in the buffer: it also opens the next frame. (Removing
+    // it paired the markers wrongly after one stray marker, and every later
+    // frame was read as empty.)
     QByteArray body = m_rxBuf.mid(s + 1, e - s - 1);
-    m_rxBuf.remove(0, e + 1);
+    m_rxBuf.remove(0, e);
     // First byte is KISS frame-type. Only type 0 (data) matters here.
     if (body.isEmpty()) return true;
     quint8 ftype = static_cast<quint8>(body.at(0));
@@ -329,7 +348,7 @@ void KissTx::processAx25(const QByteArray &ax25)
     if (ctrl != 0x03) return;   // only UI frames
     if (pid  != 0xF0) return;   // only "no L3" (APRS)
     QByteArray info = ax25.mid(off + 2);
-    const QString infoStr = QString::fromLatin1(info);
+    const QString infoStr = AprsFormat::textFromWire(info);
     const QString path = digis.join(',');
     emit packetReceived(src, dest, path, infoStr);
     emit frameReceived(src, dest, infoStr);
@@ -341,6 +360,13 @@ bool KissTx::sendMessage(const QString &fromSsidCall,
                          const QString &text,
                          const QString &msgNo)
 {
+    {
+        QString why;
+        if (!AprsFormat::callsignOk(fromSsidCall, &why)) {
+            setStatus("NOT sent: " + why + " — set your callsign first");
+            return false;
+        }
+    }
     if (!isConnected()) {
         setStatus("KISS not connected — message skipped");
         retryConnect();
@@ -350,7 +376,7 @@ bool KissTx::sendMessage(const QString &fromSsidCall,
     // so an RF message and an APRS-IS message carry identical bytes).
     QString info = AprsFormat::messageInfo(toCall, text, msgNo);
 
-    QByteArray ax25 = buildUiFrame(fromSsidCall, digiPath, info.toLatin1());
+    QByteArray ax25 = buildUiFrame(fromSsidCall, digiPath, AprsFormat::textToWire(info));
     QByteArray wire = kissWrap(ax25);
     qint64 n = m_sock->write(wire);
     if (n <= 0) {

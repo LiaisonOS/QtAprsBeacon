@@ -23,6 +23,8 @@
 #include <QAction>
 #include <QDateTime>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QStatusBar>
 #include <QFrame>
 #include <QScroller>
 #include <QScrollArea>
@@ -319,6 +321,18 @@ MainWindow::MainWindow(bool touch, const QString &kissHost,
             "              padding: 12px 26px; font-size: 14pt; }"
             "QPushButton:hover { background: #3a3a3a; }");
         connect(msgBtn, &QPushButton::clicked, this, &MainWindow::onSendMessage);
+        // A message FOR this station used to arrive unseen on this layout.
+        // Now: a desktop notice, and the button counts what is unread.
+        msgBtn->setObjectName("msgBtn");
+        connect(m_msgTracker, &MessageTracker::messageReceived, this,
+                [this, msgBtn](const QString &from, const QString &, const QString &text) {
+            const int n = msgBtn->property("unread").toInt() + 1;
+            msgBtn->setProperty("unread", n);
+            msgBtn->setText(tr("✉  MESSAGES (%1 new)").arg(n));
+            statusBar()->showMessage(tr("Message from %1: %2").arg(from, text), 30000);
+            QProcess::startDetached("notify-send", {"-i", "mail-unread",
+                tr("APRS message from %1").arg(from), text});
+        });
     }
 
     auto *btnRow = new QHBoxLayout();
@@ -601,7 +615,31 @@ MainWindow::MainWindow(bool touch, const QString &kissHost,
 
     // ── Wiring ────────────────────────────────────────────────────────────
     connect(m_ssidEdit,    &QLineEdit::editingFinished, this, [this]() {
-        m_cfg->setSsid(m_ssidEdit->text().trimmed().toUpper());
+        const QString typed = m_ssidEdit->text().trimmed().toUpper();
+        if (typed == m_cfg->ssid()) {
+            // Back to the callsign in use: the refusal mark goes away.
+            m_ssidEdit->setStyleSheet(QString());
+            m_ssidEdit->setToolTip(QString());
+            statusBar()->showMessage(tr("Callsign is %1.").arg(typed), 8000);
+            return;
+        }
+        QString why;
+        if (!AprsFormat::callsignOk(typed, &why)) {
+            // Refused, said why, old one kept. (It was saved as typed, then
+            // cut or padded in silence when the packet was built.)
+            m_ssidEdit->setStyleSheet("border: 2px solid #ff6060;");
+            m_ssidEdit->setToolTip(tr("Not saved: %1.").arg(why));
+            statusBar()->showMessage(tr("Callsign NOT saved: %1. Still using %2.")
+                                         .arg(why, m_cfg->ssid()), 15000);
+            return;
+        }
+        m_ssidEdit->setStyleSheet(QString());
+        m_ssidEdit->setToolTip(QString());
+        m_cfg->setSsid(typed);
+        // APRS-IS is logged in under the OLD callsign: log in again, else the
+        // server goes on tagging our packets with it.
+        m_is->reconnect();
+        statusBar()->showMessage(tr("Callsign is now %1.").arg(typed), 8000);
     });
     connect(m_pathEdit,    &QLineEdit::editingFinished, this, [this]() {
         m_cfg->setDigiPath(m_pathEdit->text().trimmed().toUpper());
@@ -631,7 +669,10 @@ MainWindow::MainWindow(bool touch, const QString &kissHost,
     connect(m_aprsisServer, &QLineEdit::editingFinished, this, [this]() {
         m_cfg->setAprsisServer(m_aprsisServer->text().trimmed()); m_is->reconnect();
     });
-    connect(m_aprsisPort, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
+    m_aprsisPort->setKeyboardTracking(false);
+    connect(m_aprsisPort, &QSpinBox::editingFinished, this, [this]() {
+        const int v = m_aprsisPort->value();
+        if (v == m_cfg->aprsisPort()) return;
         m_cfg->setAprsisPort(v); m_is->reconnect();
     });
     connect(m_aprsisPass, &QLineEdit::editingFinished, this, [this]() {
@@ -858,7 +899,7 @@ void MainWindow::onPosModeToggled()
                 .arg(QString::number(lat, 'f', 5))
                 .arg(QString::number(lon, 'f', 5)));
             m_cfg->setManualPos(lat, lon);
-            m_engine->setManualPosition(lat, lon);
+            m_engine->beaconManualNow();
             m_manualParsedLbl->setText(tr("Taken from your profile position: %1° %2, %3° %4")
                 .arg(std::fabs(lat), 0, 'f', 5).arg(lat >= 0 ? "N" : "S")
                 .arg(std::fabs(lon), 0, 'f', 5).arg(lon >= 0 ? "E" : "W"));
@@ -893,14 +934,18 @@ void MainWindow::onManualSetClicked()
     // else-branch and silently do nothing when there's no fix.
     m_cfg->setPositionMode(BeaconConfig::PosMode::Manual);
     m_posManualBtn->setChecked(true);
-    // If in Manual mode AND running, this triggers a beacon (or updates
-    // reference point). If not running, just stored for next Start.
-    m_engine->setManualPosition(lat, lon);
+    // Running: the new position goes out now (and again until one beacon
+    // gets through). Not running: stored for the next Start.
+    m_engine->beaconManualNow();
     refreshLive();
 }
 
 void MainWindow::onSendMessage()
 {
+    if (auto *b = findChild<QPushButton *>("msgBtn")) {
+        b->setProperty("unread", 0);
+        b->setText(tr("✉  SEND MESSAGE"));
+    }
     MessageDialog dlg(m_cfg, m_hub, m_msgTracker, this);
     dlg.exec();
 }
@@ -926,6 +971,14 @@ void MainWindow::onInlineSendClicked()
         m_msgStatus->setText(tr("Enter To + Text"));
         m_msgStatus->setStyleSheet("color: #ff6060; font-size: 12pt;");
         return;
+    }
+    {
+        static const QRegularExpression okTo("^[A-Z0-9-]{1,9}$");
+        if (!okTo.match(to).hasMatch()) {
+            m_msgStatus->setText(tr("NOT sent: \"To\" must be 1 to 9 letters, digits or dash"));
+            m_msgStatus->setStyleSheet("color: #ff6060; font-size: 12pt;");
+            return;
+        }
     }
     if (!m_hub->sendMessage(m_cfg->ssid(), to, m_cfg->digiPath(), tx, id)) {
         m_msgStatus->setText(tr("Send failed — no transport connected (RF: %1)")

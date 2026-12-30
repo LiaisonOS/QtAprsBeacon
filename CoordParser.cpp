@@ -107,6 +107,10 @@ static bool tryUtm(const QString &n, double &lat, double &lon, QString &err)
         err = "UTM zone/band invalid";
         return false;
     }
+    if (!(lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0)) {
+        err = "this UTM coordinate does not give a position on Earth";
+        return false;
+    }
     return true;
 }
 
@@ -186,6 +190,22 @@ static bool tryMgrs(const QString &n, double &lat, double &lon, QString &err)
 
     if (!CoordParser::utmToLatLon(zone, band, easting, northing, lat, lon)) {
         err = "MGRS zone/band invalid";
+        return false;
+    }
+    // The 2,000 km row cycle is picked from an approximate band edge: at the
+    // very edge of a band it can land one cycle off. The result must be INSIDE
+    // its own latitude band (with a small margin) - if not, the neighbouring
+    // cycle is tried, and a position outside the band is refused.
+    auto inBand = [&](double la) { return la >= bandLatLow - 0.5 && la <= bandLatLow + (band.toUpper() == QChar('X') ? 12.5 : 8.5); };
+    if (!inBand(lat)) {
+        double lat2 = 0, lon2 = 0;
+        for (double alt : { northing - cycle, northing + cycle }) {
+            if (alt < 0) continue;
+            if (CoordParser::utmToLatLon(zone, band, easting, alt, lat2, lon2) && inBand(lat2)) { lat = lat2; lon = lon2; break; }
+        }
+    }
+    if (!(lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) || !inBand(lat)) {
+        err = "this MGRS coordinate does not give a position inside its latitude band";
         return false;
     }
     return true;
